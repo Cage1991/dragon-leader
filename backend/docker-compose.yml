@@ -1,0 +1,12 @@
+services:
+  dragon-api:
+    build: .
+    container_name: dragon-api
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      - "8000:8000"
+    volumes:
+      - dragon_data:/data
+volumes:
+  dragon_data:
