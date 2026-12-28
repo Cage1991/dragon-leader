@@ -41,4 +41,19 @@ void main(){
     final a=await m.listing('m:1+t:2',(r)=>{'code':r['f12']},maxPages:3);
     expect(a.length,3);expect(m.listingQuality['m:1+t:2']?['complete'],true);
   });
+  test('transient gateway error retries; rate limit does not',()async{
+    var calls=0;
+    final c=MockClient((req)async{
+      calls++;
+      if(calls==1)return http.Response('',502);
+      return http.Response(jsonEncode({'data':{'total':1,'diff':[{'f12':'600000'}]}}),200);
+    });
+    final m=DirectMarket(client:c);
+    final a=await m.listing('m:1+t:2',(r)=>{'code':r['f12']},maxPages:1);
+    expect(calls,2);expect(a.length,1);
+    var rateCalls=0;
+    final limited=DirectMarket(client:MockClient((req)async{rateCalls++;return http.Response('',429);}));
+    await expectLater(limited.page('m:1+t:2',1),throwsStateError);
+    expect(rateCalls,1);
+  });
 }
