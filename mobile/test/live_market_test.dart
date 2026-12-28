@@ -1,9 +1,12 @@
+import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:dragon_leader/direct_market.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 const live=bool.fromEnvironment('LIVE_MARKET_TEST');
 void main(){
   TestWidgetsFlutterBinding.ensureInitialized();
+  // Opt-in network smoke test: remove Flutter test binding's fake 400 client.
+  HttpOverrides.global=null;
   test('actual dated Shanghai and Shenzhen daily and one-minute bars',()async{
     final m=DirectMarket();
     for(final code in ['600000','000001']){
