@@ -1,13 +1,19 @@
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta
+import re
 from fastapi import FastAPI, Header, HTTPException, Query
 import secrets
 from apscheduler.schedulers.background import BackgroundScheduler
 from .config import settings
 from .db import init_db, list_scans
 from .scanner import run_scan
-from .market import get_board_constituents
+from .market import get_board_constituents, get_intraday_bars, get_daily_bars
 
 scheduler = BackgroundScheduler(timezone="Asia/Shanghai")
+
+def validate_code(code: str):
+    if not re.fullmatch(r"\\d{6}", code):
+        raise HTTPException(status_code=400, detail="股票代码必须为6位数字")
 
 def authorize(x_api_key):
     if not x_api_key or not secrets.compare_digest(x_api_key, settings.api_key):
@@ -25,11 +31,11 @@ async def lifespan(app: FastAPI):
     if scheduler.running:
         scheduler.shutdown(wait=False)
 
-app = FastAPI(title="Dragon Leader API", version="1.5.3", lifespan=lifespan)
+app = FastAPI(title="Dragon Leader API", version="1.6.0", lifespan=lifespan)
 
 @app.get("/health")
 def health():
-    return {"status":"ok","version":"1.5.3","scan_interval_seconds":settings.scan_interval_seconds,"market_data_mode":settings.market_data_mode}
+    return {"status":"ok","version":"1.6.0","scan_interval_seconds":settings.scan_interval_seconds,"market_data_mode":settings.market_data_mode}
 
 @app.get("/api/v1/dashboard")
 def dashboard(x_api_key: str = Header(default="")):
@@ -52,6 +58,37 @@ def stocks(limit: int = Query(default=50, ge=1, le=100), x_api_key: str = Header
         return {"items":[],"warning":"尚无扫描记录"}
     payload = history[0]["payload"]
     return {"items":payload.get("stocks",[])[:limit],"stock_count":payload.get("stock_count",0),"limit_up_pool":payload.get("limit_up_pool",[]),"market_sentiment":payload.get("market_sentiment",{})}
+
+@app.get("/api/v1/stocks/{code}/intraday")
+def intraday(code: str, period: str = Query(default="1"), x_api_key: str = Header(default="")):
+    authorize(x_api_key)
+    validate_code(code)
+    try:
+        items=get_intraday_bars(code,period)
+        return {"code":code,"period":period,"count":len(items),"items":items,"source":"Eastmoney via AKShare","warning":"分钟线接口受数据源、交易时段和限流影响，不保证实时或完整。"}
+    except ValueError as exc:
+        raise HTTPException(status_code=400,detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502,detail=f"分时数据获取失败：{type(exc).__name__}: {exc}") from exc
+
+@app.get("/api/v1/stocks/{code}/daily")
+def daily(code: str, start_date: str = Query(default=""), end_date: str = Query(default=""), adjust: str = Query(default=""), x_api_key: str = Header(default="")):
+    authorize(x_api_key)
+    validate_code(code)
+    today=datetime.now().strftime("%Y%m%d")
+    end=end_date or today
+    start=start_date or (datetime.now()-timedelta(days=180)).strftime("%Y%m%d")
+    if not re.fullmatch(r"\\d{8}",start) or not re.fullmatch(r"\\d{8}",end):
+        raise HTTPException(status_code=400,detail="日期格式必须为YYYYMMDD")
+    if start>end:
+        raise HTTPException(status_code=400,detail="开始日期不能晚于结束日期")
+    try:
+        items=get_daily_bars(code,start,end,adjust)
+        return {"code":code,"period":"daily","start_date":start,"end_date":end,"adjust":adjust,"count":len(items),"items":items,"source":"Eastmoney via AKShare","warning":"日K数据可能延迟；复权参数需保持一致后再比较历史价格。"}
+    except ValueError as exc:
+        raise HTTPException(status_code=400,detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502,detail=f"日K数据获取失败：{type(exc).__name__}: {exc}") from exc
 
 @app.get("/api/v1/boards/{kind}/{name}/constituents")
 def constituents(kind: str, name: str, x_api_key: str = Header(default="")):
