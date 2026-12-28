@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:dragon_leader/main.dart' as app;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:dragon_leader/direct_market.dart';
@@ -27,5 +30,15 @@ void main(){
     final a=DirectMarket.bar('202601050959',10,10,11,9,10)!;
     expect(DirectMarket.result([b,a],'test','1')['items'],[a,b]);
     expect(DirectMarket.ma([a,b],2),10);
+  });
+  test('provider page cap does not truncate list at short first page',()async{
+    final answers=[{'f12':'600000'},{'f12':'600001'},{'f12':'600002'}];
+    final client=MockClient((req)async{
+      final p=int.parse(req.url.queryParameters['pn']!);
+      return http.Response(jsonEncode({'data':{'total':3,'diff':[answers[p-1]]}}),200);
+    });
+    final m=DirectMarket(client:client);
+    final a=await m.listing('m:1+t:2',(r)=>{'code':r['f12']},maxPages:3);
+    expect(a.length,3);expect(m.listingQuality['m:1+t:2']?['complete'],true);
   });
 }
