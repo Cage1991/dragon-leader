@@ -108,11 +108,18 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
     await p.setString('watch_rows',jsonEncode(_watchRows.values.toList()));
   }
   Future<void> _settings() async {
-    await showModalBottomSheet<void>(context:context,builder:(ctx)=>const Padding(padding:EdgeInsets.all(24),
+    final p=await SharedPreferences.getInstance();if(!mounted)return;
+    final today=day(cnNow());bool checked=p.getString('risk_confirmed_day')==today;
+    await showModalBottomSheet<void>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,setLocal)=>Padding(padding:const EdgeInsets.all(24),
       child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
-        Text('独立行情模式',style:TextStyle(fontSize:22,fontWeight:FontWeight.bold)),SizedBox(height:12),
-        Text('手机直接连接公开行情源，不需要服务器地址或 API Key。前台目标每分钟刷新；受网络、限流及 Android 后台限制，不保证闭屏运行。'),
-        SizedBox(height:12),Text('行情日期与缓存标记以各页面为准。严格精选不将未知条件视为通过。') ])));
+        const Text('独立行情模式',style:TextStyle(fontSize:22,fontWeight:FontWeight.bold)),const SizedBox(height:12),
+        const Text('无需服务器地址或 API Key。前台目标每分钟刷新；受网络、限流和 Android 后台限制，不保证闭屏运行。'),
+        const SizedBox(height:12),const Text('仓位管理必须自己确认；仅用于研究筛选，不连接证券账户，不自动交易。'),
+        SwitchListTile(title:const Text('今日已核对自身仓位规则'),value:checked,onChanged:(v)async{
+          setLocal(()=>checked=v);if(v){await p.setString('risk_confirmed_day',today);}else{await p.remove('risk_confirmed_day');}
+          DirectMarket.instance.lastAt=null;
+        }),FilledButton(onPressed:(){Navigator.pop(ctx);_request();},child:const Text('完成并刷新'))
+      ]))));
   }
   Widget _metric(String label,dynamic value)=>Expanded(child:Card(child:Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text(label,style:const TextStyle(color:Colors.white60,fontSize:12)),const SizedBox(height:8),Text(val(value),style:const TextStyle(fontSize:22,fontWeight:FontWeight.w700))]))));
   Widget _home(){
@@ -129,7 +136,7 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
       const SizedBox(height:6),Text('上涨 '+val(m['up_count'])+' · 下跌 '+val(m['down_count'])),
       const SizedBox(height:12),Text('领涨板块',style:Theme.of(context).textTheme.titleLarge),
       ...rows(_data['sectors']).take(5).map(_board),
-      const SizedBox(height:14),Text('龙头候选',style:Theme.of(context).textTheme.titleLarge),
+      const SizedBox(height:14),Text('潜力观察',style:Theme.of(context).textTheme.titleLarge),
       ...rows(_data['stocks']).take(5).map((r)=>_stock(r,rows(_data['stocks']))),
     ]);
   }
@@ -216,6 +223,13 @@ class _StockChartPageState extends State<StockChartPage>{
     }catch(e){if(mounted&&generation==_generation)setState((){_error=friendly(e);if(_bars.isNotEmpty)_warning='保留上次成功数据 · $_warning';});}
     finally{if(mounted&&generation==_generation)setState(()=>_loading=false);}
   }
+  Widget _backtestPanel(){
+    final r=DirectMarket.technicalBacktest(_bars),events=rows(r['events']);
+    final avg=r['average_pct'] as num?;
+    return Card(child:ExpansionTile(title:const Text('技术子规则历史检验'),subtitle:Text('样本 '+val(r['count'])+' · 正收益 '+val(r['wins'])+' · 理论平均 '+(avg==null?'—':avg.toStringAsFixed(2)+'%')),
+      children:[const Padding(padding:EdgeInsets.all(12),child:Text('仅以历史日K形态、量能、均线子规则进行单股检验。收盘观察，下一日开盘假设成交，再下一日收盘退出。未含费用、涨停无法成交、复权及全部九要素，不代表实际收益或完整策略回测。')),
+        ...events.reversed.take(8).map((e)=>ListTile(dense:true,title:Text('观察 '+val(e['observed'])),subtitle:Text('假设持有 '+val(e['entry'])+' 至 '+val(e['exit'])),trailing:Text(pct(e['return_pct']))) ]));
+  }
   @override Widget build(BuildContext context)=>Scaffold(
     appBar:AppBar(title:Text('${val(stock['name'])}  $code'),actions:[IconButton(onPressed:_index>0?()=>_switch(-1):null,icon:const Icon(Icons.chevron_left)),IconButton(onPressed:_index+1<widget.stocks.length?()=>_switch(1):null,icon:const Icon(Icons.chevron_right))]),
     body:GestureDetector(onHorizontalDragEnd:(d){final v=d.primaryVelocity??0;if(v.abs()>150)_switch(v<0?1:-1);},child:ListView(padding:const EdgeInsets.all(14),children:[
@@ -235,6 +249,8 @@ class _StockChartPageState extends State<StockChartPage>{
         ]))),
         Text('成交量：手 · ${_bars.length} 根',style:const TextStyle(fontSize:12,color:Colors.white54)),
         if(_period!='1')Text('MA5 '+val(DirectMarket.ma(_bars,5)?.toStringAsFixed(2))+'  MA10 '+val(DirectMarket.ma(_bars,10)?.toStringAsFixed(2))+'  MA20 '+val(DirectMarket.ma(_bars,20)?.toStringAsFixed(2)),style:const TextStyle(fontSize:12,color:Colors.white70)),
+        if(_period!='1')Wrap(spacing:12,children:DirectMarket.indicators(_bars).entries.map((e)=>Text(e.key+' '+(e.value as num).toStringAsFixed(2),style:const TextStyle(color:Colors.white70,fontSize:11))).toList()),
+        if(_period=='daily')_backtestPanel(),
         Text(_warning,style:const TextStyle(fontSize:12,color:Colors.white54)),
         const SizedBox(height:10),
         Card(child:ListTile(title:const Text('最近一根'),subtitle:Text('开 ${val(_bars.last['open'])}  高 ${val(_bars.last['high'])}  低 ${val(_bars.last['low'])}  收 ${val(_bars.last['close'])}'),trailing:Text(val(_bars.last['volume'])))),
@@ -291,6 +307,18 @@ class OhlcPainter extends CustomPainter {
       canvas.drawLine(Offset(x,y(h)),Offset(x,y(l)),wick);
       if(daily){final p=Paint()..color=color;final yo=y(o),yc=y(c);final rect=Rect.fromLTRB(x-bodyW/2,yo<yc?yo:yc,x+bodyW/2,yo>yc?yo:yc);canvas.drawRect(rect.height<1?Rect.fromLTRB(x-bodyW/2,y(o)-.5,x+bodyW/2,y(o)+.5):rect,p);}
       else if(i>0){final prev=(bars[i-1]['close'] as num?)?.toDouble();if(prev!=null){final line=Paint()..color=Colors.blue..strokeWidth=1.6;canvas.drawLine(Offset(left+step*(i-.5),y(prev)),Offset(x,y(c)),line);}}
+    }
+    if(daily){
+      for(final pair in [(5,Colors.orangeAccent),(10,Colors.lightBlueAccent),(20,Colors.purpleAccent)]){
+        final n=pair.$1,pen=Paint()..color=pair.$2..strokeWidth=1.0;Offset? prior;
+        for(int i=n-1;i<bars.length;i++){
+          final avg=DirectMarket.ma(bars.sublist(0,i+1),n);
+          if(avg==null)continue;
+          final p=Offset(left+step*(i+.5),y(avg));
+          if(prior!=null)canvas.drawLine(prior,p,pen);
+          prior=p;
+        }
+      }
     }
   }
   @override
