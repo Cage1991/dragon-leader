@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'market_data.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -23,10 +24,13 @@ void main()=>runApp(const DragonApp());
 class DragonApp extends StatelessWidget {
   const DragonApp({super.key});
   @override Widget build(BuildContext context)=>MaterialApp(
-    title:'龙头战法',debugShowCheckedModeBanner:false,
+    title:'龙头精选',debugShowCheckedModeBanner:false,
     theme:ThemeData(useMaterial3:true,brightness:Brightness.dark,
       colorScheme:ColorScheme.fromSeed(seedColor:accent,brightness:Brightness.dark),
       scaffoldBackgroundColor:const Color(0xFF10141D),
+      cardTheme:const CardThemeData(color:Color(0xFF192231),elevation:0,margin:EdgeInsets.symmetric(vertical:4)),
+      dividerColor:const Color(0xFF293548),
+      appBarTheme:const AppBarTheme(backgroundColor:Color(0xFF10141D),centerTitle:false),
       inputDecorationTheme:const InputDecorationTheme(border:OutlineInputBorder())),
     home:const DashboardPage());
 }
@@ -46,10 +50,12 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
   final Map<String,Map<String,dynamic>> _watchRows={};
   @override void initState(){
     super.initState(); WidgetsBinding.instance.addObserver(this); _loadConfig();
-    _timer=Timer.periodic(const Duration(seconds:60),(_){if(_active&&_url.text.isNotEmpty&&_key.text.isNotEmpty) _request();});
+    Popularity.instance.addListener(_rankChanged); Popularity.instance.refresh();
+    _timer=Timer.periodic(const Duration(seconds:60),(_){if(_active){Popularity.instance.refresh();if(_url.text.isNotEmpty&&_key.text.isNotEmpty) _request();}});
   }
   @override void didChangeAppLifecycleState(AppLifecycleState state){_active=state==AppLifecycleState.resumed;}
-  @override void dispose(){_timer?.cancel();WidgetsBinding.instance.removeObserver(this);_url.dispose();_key.dispose();_pages.dispose();super.dispose();}
+  void _rankChanged(){if(mounted)setState((){});}
+  @override void dispose(){Popularity.instance.removeListener(_rankChanged);_timer?.cancel();WidgetsBinding.instance.removeObserver(this);_url.dispose();_key.dispose();_pages.dispose();super.dispose();}
   Future<void> _loadConfig() async {
     final p=await SharedPreferences.getInstance();
     if(!mounted)return;
@@ -64,6 +70,7 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
   }
   Future<void> _request({bool triggerScan=false}) async {
     if(_busy||!mounted)return;
+    Popularity.instance.refresh();
     if(_url.text.trim().isEmpty||_key.text.trim().isEmpty){
       setState(()=>_status='请先配置后台地址和 API Key');return;
     }
@@ -106,7 +113,7 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
   Widget _home(){
     final q=_data['data_quality'] is Map?_data['data_quality'] as Map:{};
     final m=_data['market_sentiment'] is Map?_data['market_sentiment'] as Map:{};
-    return ListView(padding:const EdgeInsets.all(16),children:[
+    return RefreshIndicator(onRefresh:()=>_request(),child:ListView(key:const PageStorageKey('market'),physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.all(16),children:[
       Text('市场概览',style:Theme.of(context).textTheme.headlineSmall),
       const SizedBox(height:12),
       Row(children:[_metric('主板股票',_data['stock_count']),_metric('涨停家数',_data['limit_up_count'])]),
@@ -115,13 +122,13 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
       if(_data['warning']!=null)Padding(padding:const EdgeInsets.symmetric(vertical:8),child:Text(val(_data['warning']),style:const TextStyle(color:Colors.white60,fontSize:12))),
       if(_data.isEmpty)FilledButton(onPressed:_settings,child:const Text('配置后台连接')),
       const SizedBox(height:12),Text('领涨板块',style:Theme.of(context).textTheme.titleLarge),
-      ...rows(_data['sectors']).take(5).map(_board),
+      ...rows(_data['sectors']).take(3).map(_board),
       const SizedBox(height:14),Text('龙头候选',style:Theme.of(context).textTheme.titleLarge),
-      ...rows(_data['stocks']).take(5).map((r)=>_stock(r,rows(_data['stocks']))),
-    ]);
+      ...rows(_data['stocks']).take(3).map((r)=>_stock(r,rows(_data['stocks']))),
+    ]));
   }
   Widget _board(Map<String,dynamic> r)=>Card(child:ListTile(dense:true,title:Text(val(r['name'])),
-    subtitle:Text('领涨 ${val(r['leading_stock'])} · 上涨宽度 ${pct(r['up_breadth_pct'])}'),
+    subtitle:Text('上涨占比 ${pct(r['up_breadth_pct'])}',style:const TextStyle(fontSize:11,color:Colors.white54)),
     trailing:Text(pct(r['change_pct']),style:TextStyle(color:direction(r['change_pct']),fontSize:17,fontWeight:FontWeight.bold))));
   Widget _boards(){
     final all=rows(_data[_industry?'industry_sectors':'concept_sectors']).where((r)=>r['change_pct'] is num).toList()
@@ -131,12 +138,15 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
       Padding(padding:const EdgeInsets.all(12),child:SegmentedButton<bool>(segments:const [
         ButtonSegment(value:true,label:Text('行业')),ButtonSegment(value:false,label:Text('概念'))],
         selected:{_industry},onSelectionChanged:(v)=>setState(()=>_industry=v.first))),
-      Expanded(child:shown.isEmpty?const Center(child:Text('暂无已计算板块')):ListView.builder(padding:const EdgeInsets.symmetric(horizontal:12),itemCount:shown.length,itemBuilder:(_,i)=>_board(shown[i])))
+      Expanded(child:shown.isEmpty?const Center(child:Text('暂无已计算板块')):ListView.builder(key:PageStorageKey(_industry?'industry':'concept'),padding:const EdgeInsets.symmetric(horizontal:12),itemCount:shown.length,itemBuilder:(_,i)=>_board(shown[i])))
     ]);
   }
-  Widget _stock(Map<String,dynamic> r,List<Map<String,dynamic>> list)=>Card(child:ListTile(
+  Widget _stock(Map<String,dynamic> r,List<Map<String,dynamic>> list)=>Card(child:ListTile(dense:true,contentPadding:const EdgeInsets.only(left:12,right:0),
     title:Text(val(r['name']),style:const TextStyle(fontWeight:FontWeight.w600)),
-    subtitle:Text('${val(r['code'])}  ·  ${val(r['latest_price'])}  ·  ${val(r['leader_score'])}分'),
+    subtitle:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+      Text('${val(r['code'])} · ${val(r['latest_price'])} · ${val(r['leader_score'])}分',style:const TextStyle(fontSize:11,color:Colors.white54)),
+      Text(Popularity.instance.label(val(r['code'])),style:TextStyle(fontSize:11,color:Popularity.instance.items.containsKey(val(r['code']))?const Color(0xFFFFC777):Colors.white38)),
+    ]),
     trailing:Row(mainAxisSize:MainAxisSize.min,children:[Text(pct(r['change_pct']),style:TextStyle(color:direction(r['change_pct']),fontSize:16,fontWeight:FontWeight.bold)),
       IconButton(tooltip:'自选',onPressed:()=>_toggle(r),icon:Icon(_watch.contains(val(r['code']))?Icons.star:Icons.star_border,color:_watch.contains(val(r['code']))?Colors.amber:Colors.white54))]),
     onTap:()=>Navigator.push(context,MaterialPageRoute(builder:(_)=>StockChartPage(baseUrl:_url.text.trim(),apiKey:_key.text.trim(),stocks:list,index:list.indexWhere((x)=>x['code']==r['code']).clamp(0,list.length-1).toInt())))));
@@ -144,16 +154,17 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
     final live=rows(_data['stocks']);
     final list=watch?_watch.map((c)=>live.firstWhere((r)=>r['code']==c,orElse:()=>_watchRows[c]??<String,dynamic>{})).where((r)=>r.isNotEmpty).toList():live;
     return list.isEmpty?Center(child:Text(watch?'暂无自选股，点击星标添加':'暂无候选股票，等待扫描')):ListView.builder(
-      padding:const EdgeInsets.all(12),itemCount:list.length+1,itemBuilder:(_,i)=>i==0?Padding(padding:const EdgeInsets.only(bottom:8),child:Text(watch?'自选 · 非候选池报价可能为旧记录':'规则评分仅供观察，并非买入信号。',style:const TextStyle(color:Colors.white60,fontSize:12))):_stock(list[i-1],list));
+      key:PageStorageKey(watch?'watch':'leaders'),padding:const EdgeInsets.all(12),itemCount:list.length+1,itemBuilder:(_,i)=>i==0?Padding(padding:const EdgeInsets.only(bottom:8),child:Text(watch?'自选 · 非候选池报价可能为旧记录':'规则评分仅供观察，并非买入信号。',style:const TextStyle(color:Colors.white60,fontSize:12))):_stock(list[i-1],list));
   }
   @override Widget build(BuildContext context)=>Scaffold(
-    appBar:AppBar(title:const Text('龙头战法',style:TextStyle(fontWeight:FontWeight.bold)),actions:[IconButton(tooltip:'刷新',onPressed:_busy?null:()=>_request(),icon:const Icon(Icons.refresh)),IconButton(tooltip:'扫描',onPressed:_busy?null:()=>_request(triggerScan:true),icon:const Icon(Icons.radar)),IconButton(tooltip:'设置',onPressed:_settings,icon:const Icon(Icons.settings_outlined))]),
+    appBar:AppBar(title:const Text('龙头精选',style:TextStyle(fontWeight:FontWeight.bold)),actions:[IconButton(tooltip:'刷新',onPressed:_busy?null:()=>_request(),icon:const Icon(Icons.refresh)),IconButton(tooltip:'扫描',onPressed:_busy?null:()=>_request(triggerScan:true),icon:const Icon(Icons.radar)),IconButton(tooltip:'设置',onPressed:_settings,icon:const Icon(Icons.settings_outlined))]),
     body:Column(children:[
       if(_busy)const LinearProgressIndicator(minHeight:2),
       Padding(padding:const EdgeInsets.symmetric(horizontal:16,vertical:4),child:Row(children:[const Icon(Icons.circle,size:8,color:accent),const SizedBox(width:8),Expanded(child:Text(_status,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:12,color:Colors.white70)))])),
+      Padding(padding:const EdgeInsets.fromLTRB(16,2,16,6),child:Row(children:[const Icon(Icons.swipe,size:13,color:Colors.white38),const SizedBox(width:6),const Text('左右滑动切换栏目',style:TextStyle(fontSize:11,color:Colors.white38)),const Spacer(),Text(Popularity.instance.timestamp,style:const TextStyle(fontSize:10,color:Colors.white38))])),
       Expanded(child:PageView(controller:_pages,onPageChanged:(i)=>setState(()=>_page=i),children:[_home(),_boards(),_stocks(false),_stocks(true)]))
     ]),
-    bottomNavigationBar:NavigationBar(selectedIndex:_page,onDestinationSelected:(i)=>_pages.jumpToPage(i),destinations:const [
+    bottomNavigationBar:NavigationBar(selectedIndex:_page,onDestinationSelected:(i)=>_pages.animateToPage(i,duration:const Duration(milliseconds:240),curve:Curves.easeOut),destinations:const [
       NavigationDestination(icon:Icon(Icons.dashboard_outlined),label:'市场'),
       NavigationDestination(icon:Icon(Icons.radar),label:'板块'),
       NavigationDestination(icon:Icon(Icons.leaderboard_outlined),label:'龙头'),
@@ -174,10 +185,15 @@ class _StockChartPageState extends State<StockChartPage>{
   bool _loading=true;
   int _generation=0;
   List<Map<String,dynamic>> _bars=[];
+  Timer? _refreshTimer;
+  int? _selected;
   final Map<String,Map<String,dynamic>> _cache={};
   Map<String,dynamic> get stock=>widget.stocks[_index];
   String get code=>val(stock['code']);
-  @override void initState(){super.initState();_index=widget.index;_load();}
+  @override void initState(){super.initState();_index=widget.index;_load();Popularity.instance.addListener(_rankChanged);
+    _refreshTimer=Timer.periodic(const Duration(seconds:60),(_){if(ModalRoute.of(context)?.isCurrent==true){_load();Popularity.instance.refresh();}});}
+  void _rankChanged(){if(mounted)setState((){});}
+  @override void dispose(){_refreshTimer?.cancel();Popularity.instance.removeListener(_rankChanged);super.dispose();}
   void _switch(int delta){
     final n=_index+delta;if(n<0||n>=widget.stocks.length)return;
     setState(()=>_index=n);_load();
@@ -190,40 +206,46 @@ class _StockChartPageState extends State<StockChartPage>{
     final generation=++_generation;
     final cacheKey='$code:$_period';
     final cached=_cache[cacheKey];
-    setState((){_loading=true;_error='';_bars=[];_source='';_asOf='';_warning='';if(cached!=null){_show(cached);_warning='正在更新 · $_warning';}});
+    setState((){_loading=true;_selected=null;_error='';_bars=[];_source='';_asOf='';_warning='';if(cached!=null){_show(cached);_warning='正在更新 · $_warning';}});
     try{
       final path=_period=='daily'?'/api/v1/stocks/$code/daily':'/api/v1/stocks/$code/intraday?period=$_period';
-      final res=await http.get(Uri.parse('${widget.baseUrl.replaceAll(RegExp(r'/+$'),'')}$path'),headers:{'X-API-Key':widget.apiKey}).timeout(const Duration(seconds:25));
-      if(res.statusCode!=200)throw Exception('HTTP ${res.statusCode}');
-      final data=jsonDecode(res.body) as Map<String,dynamic>;
-      if(rows(data['items']).isEmpty)throw Exception('empty');
+      final requestedCode=code,requestedPeriod=_period;
+      Map<String,dynamic> data;
+      try {
+        final res=await http.get(Uri.parse('${widget.baseUrl.replaceAll(RegExp(r'/+$'),'')}$path'),headers:{'X-API-Key':widget.apiKey}).timeout(const Duration(seconds:10));
+        if(res.statusCode!=200)throw Exception('HTTP ${res.statusCode}');
+        data=jsonDecode(res.body) as Map<String,dynamic>;
+        if(rows(data['items']).isEmpty)throw Exception('empty');
+      } catch (_) { data=await directChart(requestedCode,requestedPeriod); }
       if(!mounted||generation!=_generation)return;
       if(_cache.length>=30)_cache.remove(_cache.keys.first);
       _cache[cacheKey]=data;setState(()=>_show(data));
     }catch(e){if(mounted&&generation==_generation)setState((){_error=friendly(e);if(_bars.isNotEmpty)_warning='保留上次成功数据 · $_warning';});}
     finally{if(mounted&&generation==_generation)setState(()=>_loading=false);}
   }
+  void _selectBar(double x,double width){if(_bars.isEmpty)return;setState(()=>_selected=((x-12)/(width-24)*_bars.length).floor().clamp(0,_bars.length-1));}
   @override Widget build(BuildContext context)=>Scaffold(
     appBar:AppBar(title:Text('${val(stock['name'])}  $code'),actions:[IconButton(onPressed:_index>0?()=>_switch(-1):null,icon:const Icon(Icons.chevron_left)),IconButton(onPressed:_index+1<widget.stocks.length?()=>_switch(1):null,icon:const Icon(Icons.chevron_right))]),
     body:GestureDetector(onHorizontalDragEnd:(d){final v=d.primaryVelocity??0;if(v.abs()>150)_switch(v<0?1:-1);},child:ListView(padding:const EdgeInsets.all(14),children:[
       Row(children:[Text(val(stock['latest_price']),style:TextStyle(fontSize:34,fontWeight:FontWeight.bold,color:direction(stock['change_pct']))),const SizedBox(width:16),Text(pct(stock['change_pct']),style:TextStyle(fontSize:22,color:direction(stock['change_pct']))),const Spacer(),Text('${_index+1}/${widget.stocks.length}',style:const TextStyle(color:Colors.white54))]),
+      Padding(padding:const EdgeInsets.symmetric(vertical:8),child:Text('${Popularity.instance.label(code)} · ${Popularity.instance.timestamp}',style:const TextStyle(color:Color(0xFFFFC777),fontSize:12))),
       const SizedBox(height:6),const Text('左右滑动切换股票',style:TextStyle(fontSize:12,color:Colors.white54)),
       const SizedBox(height:12),
-      Wrap(spacing:6,runSpacing:4,children:['1','5','15','30','60','daily'].map((p)=>ChoiceChip(label:Text(p=='daily'?'日K':'${p}m'),selected:_period==p,onSelected:(_){if(_period!=p){setState(()=>_period=p);_load();}})).toList()),
+      Wrap(spacing:6,runSpacing:4,children:['1','5','15','30','60','daily'].map((p)=>ChoiceChip(label:Text(p=='daily'?'日K':p=='1'?'分时':'${p}分'),selected:_period==p,onSelected:(_){if(_period!=p){setState(()=>_period=p);_load();}})).toList()),
       if(_loading)const LinearProgressIndicator(minHeight:2),
       if(_bars.isEmpty&&!_loading)Card(child:Padding(padding:const EdgeInsets.all(28),child:Column(children:[const Icon(Icons.cloud_off_outlined,size:38),const SizedBox(height:12),Text(_error.isEmpty?'暂无行情':_error,textAlign:TextAlign.center),const SizedBox(height:12),OutlinedButton.icon(onPressed:_load,icon:const Icon(Icons.refresh),label:const Text('重试'))]))),
       if(_bars.isNotEmpty)...[
         Text('$_source · $_asOf',style:const TextStyle(color:Colors.white70,fontSize:12)),
         if(_error.isNotEmpty)Text(_error,style:const TextStyle(color:Colors.amber)),
         Card(child:Padding(padding:const EdgeInsets.fromLTRB(8,12,8,4),child:Column(children:[
-          SizedBox(height:250,child:CustomPaint(painter:OhlcPainter(_bars,daily:_period!='1'),child:const SizedBox.expand())),
-          SizedBox(height:65,child:CustomPaint(painter:VolumePainter(_bars),child:const SizedBox.expand())),
+          LayoutBuilder(builder:(context,box)=>GestureDetector(onLongPressStart:(d)=>_selectBar(d.localPosition.dx,box.maxWidth),onLongPressMoveUpdate:(d)=>_selectBar(d.localPosition.dx,box.maxWidth),child:SizedBox(height:MediaQuery.sizeOf(context).height<700?200:250,child:CustomPaint(painter:OhlcPainter(_bars,daily:_period!='1',selected:_selected),child:const SizedBox.expand())))),
+          SizedBox(height:65,child:CustomPaint(painter:VolumePainter(_bars,selected:_selected),child:const SizedBox.expand())),
           Row(mainAxisAlignment:MainAxisAlignment.spaceBetween,children:[Text(val(_bars.first['time']),style:const TextStyle(fontSize:10,color:Colors.white54)),Text(val(_bars.last['time']),style:const TextStyle(fontSize:10,color:Colors.white54))])
         ]))),
         Text('成交量：手 · ${_bars.length} 根',style:const TextStyle(fontSize:12,color:Colors.white54)),
         Text(_warning,style:const TextStyle(fontSize:12,color:Colors.white54)),
         const SizedBox(height:10),
-        Card(child:ListTile(title:const Text('最近一根'),subtitle:Text('开 ${val(_bars.last['open'])}  高 ${val(_bars.last['high'])}  低 ${val(_bars.last['low'])}  收 ${val(_bars.last['close'])}'),trailing:Text(val(_bars.last['volume'])))),
+        Card(child:ListTile(title:Text(_selected==null?'最近一根 · 长按图表查看':'${val(_bars[_selected!]['time'])}'),subtitle:Text('开 ${val(_bars[_selected??(_bars.length-1)]['open'])}  高 ${val(_bars[_selected??(_bars.length-1)]['high'])}  低 ${val(_bars[_selected??(_bars.length-1)]['low'])}  收 ${val(_bars[_selected??(_bars.length-1)]['close'])}'),trailing:Text('量 ${val(_bars[_selected??(_bars.length-1)]['volume'])} 手'))),
       ],
       const SizedBox(height:12),const Text('规则评分仅用于研究观察，不构成买卖信号。',style:TextStyle(fontSize:12,color:Colors.white54))
     ])));
@@ -231,25 +253,28 @@ class _StockChartPageState extends State<StockChartPage>{
 
 class VolumePainter extends CustomPainter {
   final List<Map<String,dynamic>> bars;
-  VolumePainter(this.bars);
+  final int? selected;
+  VolumePainter(this.bars,{this.selected});
   @override void paint(Canvas canvas,Size size){
     if(bars.isEmpty)return;double maxV=0;
     for(final b in bars){final v=b['volume'];if(v is num&&v>maxV)maxV=v.toDouble();}
     if(maxV<=0)return;
-    final step=size.width/bars.length;
+    final step=(size.width-24)/bars.length;
     for(var i=0;i<bars.length;i++){
       final b=bars[i],v=b['volume'];if(v is! num||v<0)continue;
       final h=v/maxV*size.height,up=(b['close'] as num?)??0;
+      if(i==selected)canvas.drawLine(Offset(12+(i+.5)*step,0),Offset(12+(i+.5)*step,size.height),Paint()..color=Colors.white54);
       final p=Paint()..color=up>=((b['open'] as num?)??0)?upColor:downColor;
-      canvas.drawRect(Rect.fromLTWH(i*step,size.height-h,step*.75,h),p);
+      canvas.drawRect(Rect.fromLTWH(12+i*step,size.height-h,step*.75,h),p);
     }
   }
-  @override bool shouldRepaint(covariant VolumePainter oldDelegate)=>oldDelegate.bars!=bars;
+  @override bool shouldRepaint(covariant VolumePainter oldDelegate)=>oldDelegate.bars!=bars||oldDelegate.selected!=selected;
 }
 class OhlcPainter extends CustomPainter {
   final List<Map<String,dynamic>> bars;
   final bool daily;
-  OhlcPainter(this.bars,{required this.daily});
+  final int? selected;
+  OhlcPainter(this.bars,{required this.daily,this.selected});
   @override
   void paint(Canvas canvas,Size size){
     if(bars.isEmpty)return;
@@ -263,7 +288,7 @@ class OhlcPainter extends CustomPainter {
     final plotW=size.width-left-right,plotH=size.height-top-bottom;
     double y(double v)=>top+(max-v)/(max-min)*plotH;
     final grid=Paint()..color=Colors.grey.withOpacity(.25)..strokeWidth=.7;
-    final textStyle=TextStyle(color:Colors.grey.shade600,fontSize:10);
+    final textStyle=TextStyle(color:Colors.white54,fontSize:10);
     for(var i=0;i<5;i++){final yy=top+plotH*i/4;canvas.drawLine(Offset(left,yy),Offset(size.width-right,yy),grid);final val=max-(max-min)*i/4;final tp=TextPainter(text:TextSpan(text:val.toStringAsFixed(2),style:textStyle),textDirection:TextDirection.ltr)..layout();tp.paint(canvas,Offset(left+2,yy-12));}
     final step=plotW/bars.length, bodyW=(step*.62).clamp(1.0,9.0);
     final wick=Paint()..strokeWidth=1;
@@ -271,14 +296,15 @@ class OhlcPainter extends CustomPainter {
       final b=bars[i],o=(b['open'] as num?)?.toDouble(),c=(b['close'] as num?)?.toDouble(),h=(b['high'] as num?)?.toDouble(),l=(b['low'] as num?)?.toDouble();
       if(o==null||c==null||h==null||l==null)continue;
       final x=left+step*(i+.5),up=c>=o;
-      final color=up?Colors.red:Colors.green;
+      final color=up?upColor:downColor;
       wick.color=color;
-      canvas.drawLine(Offset(x,y(h)),Offset(x,y(l)),wick);
+      if(daily)canvas.drawLine(Offset(x,y(h)),Offset(x,y(l)),wick);
+      if(i==selected){canvas.drawLine(Offset(x,0),Offset(x,size.height),Paint()..color=Colors.white54..strokeWidth=1);canvas.drawCircle(Offset(x,y(c)),3,Paint()..color=accent);}
       if(daily){final p=Paint()..color=color;final yo=y(o),yc=y(c);final rect=Rect.fromLTRB(x-bodyW/2,yo<yc?yo:yc,x+bodyW/2,yo>yc?yo:yc);canvas.drawRect(rect.height<1?Rect.fromLTRB(x-bodyW/2,y(o)-.5,x+bodyW/2,y(o)+.5):rect,p);}
-      else if(i>0){final prev=(bars[i-1]['close'] as num?)?.toDouble();if(prev!=null){final line=Paint()..color=Colors.blue..strokeWidth=1.6;canvas.drawLine(Offset(left+step*(i-.5),y(prev)),Offset(x,y(c)),line);}}
+      else if(i>0){final prev=(bars[i-1]['close'] as num?)?.toDouble();if(prev!=null){final line=Paint()..color=accent..strokeWidth=1.6;canvas.drawLine(Offset(left+step*(i-.5),y(prev)),Offset(x,y(c)),line);}}
     }
   }
   @override
-  bool shouldRepaint(covariant OhlcPainter old)=>old.bars!=bars||old.daily!=daily;
+  bool shouldRepaint(covariant OhlcPainter old)=>old.bars!=bars||old.daily!=daily||old.selected!=selected;
 }
 
