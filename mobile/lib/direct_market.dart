@@ -5,7 +5,7 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 typedef DataRow=Map<String,dynamic>;
-num? number(dynamic x)=>x is num&&x.isFinite?x:num.tryParse('$x');
+num? number(dynamic x){final n=x is num?x:num.tryParse('$x');return n!=null&&n.isFinite?n:null;}
 bool isMain(String c,[String n=''])=>RegExp(r'^(60[0135]|00[0123])\d{3}$').hasMatch(c)&&!n.toUpperCase().contains('ST')&&!n.contains('退');
 List<DataRow> listRows(dynamic x)=>x is List?x.whereType<Map>().map((r)=>Map<String,dynamic>.from(r)).toList():x is Map?listRows(x.values.toList()):[];
 DateTime cnNow()=>DateTime.now().toUtc().add(const Duration(hours:8));
@@ -21,6 +21,7 @@ class DirectMarket {
   final charts=<String,DataRow>{};
   final members=<String,List<DataRow>>{};
   final memberAt=<String,DateTime>{};
+  final listingQuality=<String,DataRow>{};
   DataRow? last;
   DateTime? lastAt;
   Future<DataRow>? pending;
@@ -30,7 +31,7 @@ class DirectMarket {
     return jsonDecode(utf8.decode(r.bodyBytes));
   }
   Future<DataRow> page(String fs,int pn) async {
-    final j=await json(Uri.https(host,'/api/qt/clist/get',{'pn':'$pn','pz':'100','po':'1','np':'1','fltt':'2','invt':'2','fid':'f3','fs':fs,'fields':fields}));
+    final j=await json(Uri.https(host,'/api/qt/clist/get',{'pn':'$pn','pz':'500','po':'1','np':'1','fltt':'2','invt':'2','fid':'f12','fs':fs.replaceAll('+',' '),'fields':fields}));
     if(j is! Map||j['data'] is! Map)throw StateError('无行情数据');
     return Map<String,dynamic>.from(j['data']);
   }
@@ -48,22 +49,28 @@ class DirectMarket {
     if(!RegExp(r'^BK\d+$').hasMatch(c)||n.isEmpty||p==null)return null;
     return {'kind':kind,'code':c,'name':n,'change_pct':p,'leading_stock':q['f128'],'up_breadth_pct':u!=null&&d!=null&&u+d>0?u/(u+d)*100:null,'quote_time':quoteTime(q['f124']),'source':'东方财富板块行情（含非主板成分）'};
   }
-  Future<List<DataRow>> listing(String fs,DataRow? Function(DataRow) normalize,{int maxPages=60})async{
-    final data=<String,DataRow>{};int received=0;
+  Future<List<DataRow>> listing(String fs,DataRow? Function(DataRow) normalize,{int maxPages=100})async{
+    final data=<String,DataRow>{},rawIds=<String>{};int expected=0,received=0,pages=0;String? problem;
     for(int p=1;p<=maxPages;p++){
-      final d=await page(fs,p),raw=listRows(d['diff']);final total=number(d['total']);
-      received+=raw.length;
-      for(final item in raw){final x=normalize(item);if(x!=null)data[x['code'] as String]=x;}
-      if(raw.isEmpty||raw.length<100||total!=null&&received>=total)break;
-      await Future<void>.delayed(const Duration(milliseconds:240));
+      try{
+        final d=await page(fs,p),raw=listRows(d['diff']);expected=number(d['total'])?.toInt()??expected;pages=p;
+        final before=rawIds.length;received+=raw.length;
+        for(final item in raw){final code=item['f12']?.toString();if(code!=null)rawIds.add(code);final x=normalize(item);if(x!=null)data[x['code'] as String]=x;}
+        if(raw.isEmpty||expected>0&&rawIds.length>=expected)break;
+        if(rawIds.length==before){problem='重复分页，已停止';break;}
+        if(expected<=0&&raw.length<500)break;
+        await Future<void>.delayed(const Duration(milliseconds:240));
+      }catch(e){problem=e.toString();break;}
     }
-    if(data.isEmpty)throw StateError('行情列表未返回有效数据');
+    final quality={'expected':expected,'received':received,'unique':rawIds.length,'normalized':data.length,'pages':pages,'complete':expected>0&&rawIds.length>=expected&&problem==null,'error':problem};
+    listingQuality[fs]=quality;
+    if(data.isEmpty)throw StateError('行情列表未返回有效数据：'+(problem??'空列表'));
     return data.values.toList();
   }
   Future<List<DataRow>> constituents(String code)async{
     if(!RegExp(r'^BK\d+$').hasMatch(code))throw ArgumentError('板块代码无效');
     final t=memberAt[code];if(t!=null&&DateTime.now().difference(t).inSeconds<60)return members[code]!;
-    final r=await listing('b:$code',quote,maxPages:10);members[code]=r;memberAt[code]=DateTime.now();return r;
+    final r=await listing('b:$code',quote,maxPages:50);members[code]=r;memberAt[code]=DateTime.now();return r;
   }
   Future<DataRow> lookup(String code)async{
     if(!isMain(code))throw ArgumentError('请输入沪深主板六位代码');
@@ -87,17 +94,18 @@ class DirectMarket {
     if(old==null){try{old=Map<String,dynamic>.from(jsonDecode(sp.getString('standalone_cache')??'{}'));if(old.isEmpty)old=null;}catch(_){}}
     try{
       final errors=<String>[],stocks=<String,DataRow>{};
-      int expected=0,received=0;bool complete=true;
-      for(int p=1;p<=65;p++){
+      int expected=0,received=0,unique=0;bool complete=true;
+      for(final fs in ['m:0+t:6','m:1+t:2']){
         try{
-          final d=await page('m:0+t:6,m:1+t:2',p),raw=listRows(d['diff']);expected=number(d['total'])?.toInt()??expected;received+=raw.length;
-          for(final item in raw){final r=quote(item);if(r!=null)stocks[r['code'] as String]=r;}
-          if(raw.isEmpty||raw.length<100||expected>0&&received>=expected)break;
-          await Future<void>.delayed(const Duration(milliseconds:240));
-        }catch(_){complete=false;errors.add('股票分页未全部取得');break;}
+          final a=await listing(fs,quote,maxPages:100);
+          for(final r in a){stocks[r['code'] as String]=r;}
+        }catch(e){errors.add(fs+'：'+e.toString());}
+        final q=listingQuality[fs]??{};
+        expected+=(number(q['expected'])??0).toInt();received+=(number(q['received'])??0).toInt();unique+=(number(q['unique'])??0).toInt();
+        if(q['complete']!=true){complete=false;errors.add(fs+' 分页不完整：'+q.toString());}
       }
       if(stocks.isEmpty)throw StateError('公开行情未返回股票');
-      if(expected<=0||received<expected)complete=false;
+      if(expected<=0||unique<expected||stocks.length<1000)complete=false;
       final all=stocks.values.toList()..sort((a,b)=>(b['change_pct'] as num).compareTo(a['change_pct'] as num));
       final now=cnNow(),today=day(now),dates=all.map((r)=>r['quote_time']?.toString().substring(0,10)).whereType<String>().toSet().toList()..sort();
       final inSession=now.weekday<=5&&((now.hour==9&&now.minute>=30)||now.hour==10||(now.hour==11&&now.minute<=30)||(now.hour>=13&&now.hour<15));
@@ -106,13 +114,13 @@ class DirectMarket {
       final breadth=ups/all.length;
       final groups=<String,List<DataRow>>{};
       for(final k in ['industry','concept']){
-        try{groups[k]=await listing(k=='industry'?'m:90+t:2':'m:90+t:3',(r)=>board(r,k),maxPages:15);}
+        try{final fs=k=='industry'?'m:90+t:2':'m:90+t:3';groups[k]=await listing(fs,(r)=>board(r,k),maxPages:100);if(listingQuality[fs]?['complete']!=true){errors.add(k+' 目录分页未完整');groups[k]=groups[k]!.map((r)=>{...r,'partial':true}).toList();}}
         catch(_){groups[k]=listRows(old?[k+'_sectors']).map((r)=>{...r,'stale':true}).toList();errors.add(k=='industry'?'行业板块更新失败':'概念板块更新失败');}
       }
       final sectors=[...groups['industry']!,...groups['concept']!]..sort((a,b)=>(b['change_pct'] as num).compareTo(a['change_pct'] as num));
       final hot=<String,String>{};
-      for(final b in sectors.where((r)=>r['stale']!=true&&(r['change_pct'] as num)>=2).take(4)){
-        try{for(final r in await constituents(b['code'] as String)){hot[r['code'] as String]=b['name'] as String;}}catch(_){errors.add((b['name'] as String)+'成分未核验');}
+      for(final b in sectors.where((r)=>r['stale']!=true&&r['partial']!=true&&(r['change_pct'] as num)>=2).take(4)){
+        try{final code=b['code'] as String;final a=await constituents(code);if(listingQuality['b:$code']?['complete']==true){for(final r in a){hot[r['code'] as String]=b['name'] as String;}}else{errors.add((b['name'] as String)+' 成分分页不完整');}}catch(_){errors.add((b['name'] as String)+'成分未核验');}
       }
       bool? indexUp;String? priorDay;
       try{final h=listRows((await emChart('1.000001','daily'))['items']);final x=ma(h,5),y=ma(h,10),z=ma(h,20);if(x!=null&&y!=null&&z!=null)indexUp=x>y&&y>z;
@@ -133,7 +141,7 @@ class DirectMarket {
       scored.sort((a,b)=>(b['leader_score'] as num).compareTo(a['leader_score'] as num));
       final result=<String,dynamic>{'stocks':scored,'stock_count':all.length,'limit_up_count':currentPool?.length,'limit_up_pool':currentPool??[],'industry_sectors':groups['industry'],'concept_sectors':groups['concept'],'sectors':sectors.take(30).toList(),
         'market_sentiment':{'phase':!complete||!fresh?'数据待核验':breadth>=.6?'上涨家数偏多':breadth>=.4?'分化':'下跌家数偏多','up_count':ups,'down_count':downs},
-        'data_quality':{'quote_dates':dates,'computed_boards':sectors.where((r)=>r['stale']!=true).length,'expected_stocks':expected,'covered_stocks':all.length,'partial_errors':errors},
+        'data_quality':{'quote_dates':dates,'computed_boards':sectors.where((r)=>r['stale']!=true).length,'expected_stocks':expected,'covered_stocks':all.length,'received_rows':received,'unique_raw_codes':unique,'listing_quality':Map<String,DataRow>.from(listingQuality),'partial_errors':errors},
         'data_source':'东方财富公开行情 · '+(complete?'分页完成':'部分股票')+' · '+(fresh?'日期已核验':'延迟/日期待核验'),
         'scanned_at':now.toIso8601String(),'warning':'免费接口可能限流；所有未知项不判通过。板块行情可能含非主板成分，点开查看主板成分。涨停统计与昨板溢价仅在日期和覆盖率符合时显示。 '+errors.join('；')};
       last=result;lastAt=DateTime.now();await sp.setString('standalone_cache',jsonEncode(result));return result;
