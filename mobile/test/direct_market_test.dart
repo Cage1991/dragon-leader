@@ -1,6 +1,8 @@
+import 'package:dragon_leader/main.dart' as app;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:dragon_leader/direct_market.dart';
 void main(){
+  test('application entry point compiles',(){expect(const app.DragonApp(),isNotNull);});
   test('mainboard excludes ChiNext, STAR and ST',(){
     expect(isMain('600000','浦发银行'),isTrue);
     expect(isMain('000001','平安银行'),isTrue);
