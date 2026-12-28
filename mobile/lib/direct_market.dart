@@ -297,7 +297,7 @@ class DirectMarket {
       scored.sort((a,b)=>(b['leader_score'] as num).compareTo(a['leader_score'] as num));
       final result=<String,dynamic>{'stocks':scored,'stock_count':all.length,'limit_up_count':currentPool?.length,'limit_up_pool':currentPool??[],'industry_sectors':groups['industry'],'concept_sectors':groups['concept'],'sectors':sectors.take(30).toList(),
         'market_sentiment':{'phase':!complete||!fresh?'数据待核验':breadth>=.6?'上涨家数偏多':breadth>=.4?'分化':'下跌家数偏多','up_count':ups,'down_count':downs},
-        'data_quality':{'quote_dates':dates,'computed_boards':sectors.where((r)=>r['stale']!=true).length,'expected_stocks':expected,'covered_stocks':all.length,'received_rows':received,'unique_raw_codes':unique,'listing_quality':Map<String,DataRow>.from(listingQuality),'partial_errors':errors},
+        'data_quality':{'quote_dates':dates,'computed_boards':sectors.where((r)=>r['stale']!=true).length,'expected_stocks':expected,'covered_stocks':all.length,'universe_complete':complete,'received_rows':received,'unique_raw_codes':unique,'listing_quality':Map<String,DataRow>.from(listingQuality),'partial_errors':errors},
         'data_source':market['source'].toString()+' · '+(complete?'股票池覆盖完成':'部分股票')+' · '+(fresh?'日期已核验':'延迟/日期待核验'),
         'scanned_at':now.toIso8601String(),'warning':'免费接口可能限流；所有未知项不判通过。板块行情可能含非主板成分，点开查看主板成分。涨停统计与昨板溢价仅在日期和覆盖率符合时显示。 '+errors.join('；')};
       last=result;lastAt=DateTime.now();await sp.setString('standalone_cache',jsonEncode(result));return result;
