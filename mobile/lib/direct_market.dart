@@ -86,10 +86,21 @@ class DirectMarket {
   static const sinaHost='vip.stock.finance.sina.com.cn';
   static const sinaPath='/quotes_service/api/json_v2.php/Market_Center.';
   Future<String> sourceText(Uri u,{String referer='https://finance.sina.com.cn/'})async{
-    final r=await client.get(u,headers:{'User-Agent':'Mozilla/5.0','Referer':referer,'Accept':'*/*'}).timeout(const Duration(seconds:10));
-    if(r.statusCode!=200||r.bodyBytes.isEmpty||r.bodyBytes.length>12000000)throw StateError('公开行情 HTTP '+r.statusCode.toString());
-    final charset=(r.headers['content-type']??'').toLowerCase();
-    return charset.contains('gbk')||charset.contains('gb2312')||charset.contains('gb18030')?decodeGbk(r.bodyBytes):utf8.decode(r.bodyBytes);
+    for(int attempt=0;;attempt++){
+      try{
+        final r=await client.get(u,headers:{'User-Agent':'Mozilla/5.0','Referer':referer,'Accept':'*/*'}).timeout(const Duration(seconds:10));
+        if(r.statusCode==200&&r.bodyBytes.isEmpty)throw StateError('公开行情空响应 HTTP 200');
+        if(r.statusCode!=200||r.bodyBytes.length>12000000)throw StateError('公开行情 HTTP '+r.statusCode.toString());
+        final charset=(r.headers['content-type']??'').toLowerCase();
+        return charset.contains('gbk')||charset.contains('gb2312')||charset.contains('gb18030')?decodeGbk(r.bodyBytes):utf8.decode(r.bodyBytes);
+      }catch(e){
+        final msg=e.toString();
+        // Bounded retry for empty or transient gateway responses, never for
+        // rate limiting, authentication denial or a malformed response.
+        if(attempt>=1||!(e is TimeoutException||msg.contains('空响应 HTTP 200')||msg.contains('HTTP 502')||msg.contains('HTTP 503')||msg.contains('HTTP 504')))rethrow;
+        await Future<void>.delayed(const Duration(seconds:4));
+      }
+    }
   }
   static bool sinaNode(String name)=>RegExp(r'^[a-zA-Z0-9_]{1,80}$').hasMatch(name);
   static DataRow? sinaQuote(DataRow q){
@@ -127,7 +138,7 @@ class DirectMarket {
         }
         await Future<void>.delayed(const Duration(milliseconds:750));
       }
-      if(!reached&&raw.length>=total*.98)reached=true;
+      if(!reached&&raw.length>=total)reached=true;
     }catch(e){problem=e.toString();}
     final rows=raw.values.map(sinaQuote).whereType<DataRow>().toList();
     listingQuality['sina:$node']={'expected_provider':total,'unique':raw.length,'normalized':rows.length,'pages':pages,'complete':reached&&problem==null,'error':problem,'scope':marketRange?'已按主板代码边界查询':'成分股分页'};
@@ -295,7 +306,7 @@ class DirectMarket {
       scored.sort((a,b)=>(b['leader_score'] as num).compareTo(a['leader_score'] as num));
       final result=<String,dynamic>{'stocks':scored,'stock_count':all.length,'limit_up_count':currentPool?.length,'limit_up_pool':currentPool??[],'industry_sectors':groups['industry'],'concept_sectors':groups['concept'],'sectors':sectors.take(30).toList(),
         'market_sentiment':{'phase':!complete||!fresh?'数据待核验':breadth>=.6?'上涨家数偏多':breadth>=.4?'分化':'下跌家数偏多','up_count':ups,'down_count':downs},
-        'data_quality':{'quote_dates':dates,'computed_boards':sectors.where((r)=>r['stale']!=true).length,'expected_stocks':expected,'covered_stocks':all.length,'received_rows':received,'unique_raw_codes':unique,'listing_quality':Map<String,DataRow>.from(listingQuality),'partial_errors':errors},
+        'data_quality':{'universe_complete':complete,'dated_stocks':all.where((r)=>r['quote_time']!=null).length,'quote_dates':dates,'computed_boards':sectors.where((r)=>r['stale']!=true).length,'expected_stocks':expected,'covered_stocks':all.length,'received_rows':received,'unique_raw_codes':unique,'listing_quality':Map<String,DataRow>.from(listingQuality),'partial_errors':errors},
         'data_source':market['source'].toString()+' · '+(complete?'股票池覆盖完成':'部分股票')+' · '+(fresh?'日期已核验':'延迟/日期待核验'),
         'scanned_at':now.toIso8601String(),'warning':'免费接口可能限流；所有未知项不判通过。板块行情可能含非主板成分，点开查看主板成分。涨停统计与昨板溢价仅在日期和覆盖率符合时显示。 '+errors.join('；')};
       last=result;lastAt=DateTime.now();await sp.setString('standalone_cache',jsonEncode(result));return result;
