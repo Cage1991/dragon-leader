@@ -97,3 +97,33 @@ def get_limit_up_pool(trade_date=None):
              "last_limit_time":r.get("最后封板时间"),"blast_count":_integer(r.get("炸板次数")),"industry":r.get("所属行业")})
         return rows
     return _cached(f"limit_up:{date_value}",load)
+
+def _normalize_bars(df, date_key):
+    rows=[]
+    for raw in _records(df):
+        rows.append({
+            "time":str(raw.get(date_key) or ""),
+            "open":_number(raw.get("开盘")),
+            "close":_number(raw.get("收盘")),
+            "high":_number(raw.get("最高")),
+            "low":_number(raw.get("最低")),
+            "volume":_number(raw.get("成交量")),
+            "amount":_number(raw.get("成交额")),
+            "change_pct":_number(raw.get("涨跌幅")),
+            "turnover_pct":_number(raw.get("换手率")),
+        })
+    return rows
+
+def get_intraday_bars(code: str, period: str = "1"):
+    if period not in {"1","5","15","30","60"}: raise ValueError("分时周期仅支持1、5、15、30、60分钟")
+    def load():
+        df=_ak().stock_zh_a_hist_min_em(symbol=code,period=period,adjust="")
+        return _normalize_bars(df,"时间")
+    return _cached(f"intraday:{code}:{period}",load)
+
+def get_daily_bars(code: str, start_date: str, end_date: str, adjust: str = ""):
+    if adjust not in {"","qfq","hfq"}: raise ValueError("复权方式仅支持不复权、qfq、hfq")
+    def load():
+        df=_ak().stock_zh_a_hist(symbol=code,period="daily",start_date=start_date,end_date=end_date,adjust=adjust)
+        return _normalize_bars(df,"日期")
+    return _cached(f"daily:{code}:{start_date}:{end_date}:{adjust}",load)
