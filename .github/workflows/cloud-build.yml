@@ -3,7 +3,7 @@ name: Dragon Leader Cloud Build
 on:
   workflow_dispatch:
   push:
-    branches: [ main ]
+    branches: [ main, v2-standalone ]
 
 jobs:
   backend-tests:
@@ -45,6 +45,13 @@ jobs:
       - name: Resolve dependencies
         working-directory: mobile
         run: flutter pub get
+      - name: Run Android unit tests
+        working-directory: mobile
+        run: flutter test test/direct_market_test.dart
+      - name: Live market chart smoke check (network-dependent)
+        continue-on-error: true
+        working-directory: mobile
+        run: flutter test --dart-define=LIVE_MARKET_TEST=true test/live_market_test.dart
       - name: Build release APK
         working-directory: mobile
         run: flutter build apk --release
