@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
-import 'market_data.dart';
-import 'package:flutter/material.dart';
-import 'package:http/http.dart' as http;
+import 'market_data.dart' hide number;
+import 'direct_market.dart';
+import 'package:flutter/material.dart' hide DataRow;
 import 'package:shared_preferences/shared_preferences.dart';
 
 const upColor = Color(0xFFFF6378);
@@ -44,14 +44,15 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
   int _page=0;
   bool _busy=false,_active=true,_industry=true;
   Timer? _timer;
-  String _status='请设置后台连接';
+  String _status='正在连接公开行情…';
+  bool _strictOnly=true;
   Map<String,dynamic> _data={};
   List<String> _watch=[];
   final Map<String,Map<String,dynamic>> _watchRows={};
   @override void initState(){
     super.initState(); WidgetsBinding.instance.addObserver(this); _loadConfig();
     Popularity.instance.addListener(_rankChanged); Popularity.instance.refresh();
-    _timer=Timer.periodic(const Duration(seconds:60),(_){if(_active){Popularity.instance.refresh();if(_url.text.isNotEmpty&&_key.text.isNotEmpty) _request();}});
+    _timer=Timer.periodic(const Duration(seconds:60),(_){if(_active){Popularity.instance.refresh();_request();}});
   }
   @override void didChangeAppLifecycleState(AppLifecycleState state){_active=state==AppLifecycleState.resumed;}
   void _rankChanged(){if(mounted)setState((){});}
@@ -65,33 +66,45 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
     try{
       for(final item in rows(jsonDecode(p.getString('watch_rows')??'[]'))){_watchRows[val(item['code'])]=item;}
     }catch(_){}
+    try{final cached=jsonDecode(p.getString('standalone_cache')??'{}');if(cached is Map&&cached.isNotEmpty){_data=Map<String,dynamic>.from(cached);_status='本地缓存 · 正在更新';}}catch(_){}
     setState((){});
-    if(_url.text.isNotEmpty&&_key.text.isNotEmpty)await _request();
+    await _request();
   }
   Future<void> _request({bool triggerScan=false}) async {
     if(_busy||!mounted)return;
     Popularity.instance.refresh();
-    if(_url.text.trim().isEmpty||_key.text.trim().isEmpty){
-      setState(()=>_status='请先配置后台地址和 API Key');return;
-    }
     setState(()=>_busy=true);
     try{
-      final p=await SharedPreferences.getInstance();
-      await p.setString('api_url',_url.text.trim());await p.setString('api_key',_key.text.trim());
-      final base=_url.text.trim().replaceAll(RegExp(r'/+$'),'');
-      final uri=Uri.parse('$base/api/v1/${triggerScan?'scan':'dashboard'}');
-      final headers={'X-API-Key':_key.text.trim()};
-      final response=await (triggerScan?http.post(uri,headers:headers):http.get(uri,headers:headers)).timeout(const Duration(seconds:25));
-      if(response.statusCode!=200)throw Exception('HTTP ${response.statusCode}');
-      final data=jsonDecode(response.body) as Map<String,dynamic>;
+      final data=await DirectMarket.instance.dashboard();
       if(!mounted)return;
       setState((){
-        if(!triggerScan||_data.isEmpty)_data=data;
-        _status=triggerScan?'扫描已提交，稍后自动刷新':'${data['data_source']??'已连接'}';
+        _data=data;_status=val(data['data_source']);
         for(final r in rows(data['stocks'])){if(_watch.contains(val(r['code'])))_watchRows[val(r['code'])]=r;}
       });
-    }catch(e){if(mounted)setState(()=>_status='${friendly(e)}${_data.isNotEmpty?' · 保留上次数据':''}');}
+    }catch(e){if(mounted)setState(()=>_status='公开行情暂不可用 · 可搜索股票查看独立K线');}
     finally{if(mounted)setState(()=>_busy=false);}
+  }
+  Future<void> _search() async {
+    final controller=TextEditingController();
+    final code=await showDialog<String>(context:context,builder:(ctx)=>AlertDialog(title:const Text('搜索沪深主板'),
+      content:TextField(controller:controller,autofocus:true,keyboardType:TextInputType.number,maxLength:6,decoration:const InputDecoration(labelText:'六位股票代码（如600000）')),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('取消')),FilledButton(onPressed:()=>Navigator.pop(ctx,controller.text.trim()),child:const Text('查看'))]));
+    controller.dispose();if(!mounted||code==null)return;
+    if(!isMain(code)){ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('请输入沪深主板股票代码')));return;}
+    DataRow r={'code':code,'name':code};
+    try{r=await DirectMarket.instance.lookup(code);}catch(_){}
+    if(!mounted)return;
+    Navigator.push(context,MaterialPageRoute(builder:(_)=>StockChartPage(baseUrl:'',apiKey:'',stocks:[r],index:0)));
+  }
+  Future<void> _showBoard(Map<String,dynamic> b)async{
+    final future=DirectMarket.instance.constituents(val(b['code']));
+    await Navigator.push(context,MaterialPageRoute(builder:(ctx)=>Scaffold(appBar:AppBar(title:Text(val(b['name'])+' · 主板成分')),
+      body:FutureBuilder<List<DataRow>>(future:future,builder:(context,snapshot){
+        if(snapshot.connectionState!=ConnectionState.done)return const Center(child:CircularProgressIndicator());
+        final list=snapshot.data??[];
+        if(list.isEmpty)return const Center(child:Text('成分行情暂不可用，请返回重试'));
+        return ListView.builder(itemCount:list.length,itemBuilder:(_,i)=>_stock(list[i],list));
+      }))));
   }
   Future<void> _toggle(Map<String,dynamic> item) async {
     final code=val(item['code']);
@@ -100,13 +113,17 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
     await p.setString('watch_rows',jsonEncode(_watchRows.values.toList()));
   }
   Future<void> _settings() async {
-    await showModalBottomSheet<void>(context:context,isScrollControlled:true,builder:(ctx)=>Padding(
-      padding:EdgeInsets.fromLTRB(20,24,20,MediaQuery.of(ctx).viewInsets.bottom+24),
-      child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-        Text('连接设置',style:Theme.of(ctx).textTheme.headlineSmall),const SizedBox(height:16),
-        TextField(controller:_url,keyboardType:TextInputType.url,decoration:const InputDecoration(labelText:'后台 API 地址')),
-        const SizedBox(height:12),TextField(controller:_key,obscureText:true,decoration:const InputDecoration(labelText:'API Key')),
-        const SizedBox(height:14),FilledButton(onPressed:(){Navigator.pop(ctx);_request();},child:const Text('保存并连接'))
+    final p=await SharedPreferences.getInstance();if(!mounted)return;
+    final today=day(cnNow());bool checked=p.getString('risk_confirmed_day')==today;
+    await showModalBottomSheet<void>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,setLocal)=>Padding(padding:const EdgeInsets.all(24),
+      child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
+        const Text('独立行情模式',style:TextStyle(fontSize:22,fontWeight:FontWeight.bold)),const SizedBox(height:12),
+        const Text('无需服务器地址或 API Key。前台目标每分钟刷新；受网络、限流和 Android 后台限制，不保证闭屏运行。'),
+        const SizedBox(height:12),const Text('仓位管理必须自己确认；仅用于研究筛选，不连接证券账户，不自动交易。'),
+        SwitchListTile(title:const Text('今日已核对自身仓位规则'),value:checked,onChanged:(v)async{
+          setLocal(()=>checked=v);if(v){await p.setString('risk_confirmed_day',today);}else{await p.remove('risk_confirmed_day');}
+          DirectMarket.instance.lastAt=null;
+        }),FilledButton(onPressed:(){Navigator.pop(ctx);_request();},child:const Text('完成并刷新'))
       ]))));
   }
   Widget _metric(String label,dynamic value)=>Expanded(child:Card(child:Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text(label,style:const TextStyle(color:Colors.white60,fontSize:12)),const SizedBox(height:8),Text(val(value),style:const TextStyle(fontSize:22,fontWeight:FontWeight.w700))]))));
@@ -120,14 +137,14 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
       Row(children:[_metric('板块已计算',q['computed_boards']),_metric('市场情绪',m['phase'])]),
       const SizedBox(height:12),Text('数据日期：${val(q['quote_dates'] is List?(q['quote_dates'] as List).join('、'):_data['scanned_at'])}'),
       if(_data['warning']!=null)Padding(padding:const EdgeInsets.symmetric(vertical:8),child:Text(val(_data['warning']),style:const TextStyle(color:Colors.white60,fontSize:12))),
-      if(_data.isEmpty)FilledButton(onPressed:_settings,child:const Text('配置后台连接')),
+      FilledButton.icon(onPressed:_search,icon:const Icon(Icons.search),label:const Text('搜索股票代码')), 
       const SizedBox(height:12),Text('领涨板块',style:Theme.of(context).textTheme.titleLarge),
       ...rows(_data['sectors']).take(3).map(_board),
       const SizedBox(height:14),Text('龙头候选',style:Theme.of(context).textTheme.titleLarge),
       ...rows(_data['stocks']).take(3).map((r)=>_stock(r,rows(_data['stocks']))),
     ]));
   }
-  Widget _board(Map<String,dynamic> r)=>Card(child:ListTile(dense:true,title:Text(val(r['name'])),
+  Widget _board(Map<String,dynamic> r)=>Card(child:ListTile(dense:true,onTap:()=>_showBoard(r),title:Text(val(r['name'])),
     subtitle:Text('上涨占比 ${pct(r['up_breadth_pct'])}',style:const TextStyle(fontSize:11,color:Colors.white54)),
     trailing:Text(pct(r['change_pct']),style:TextStyle(color:direction(r['change_pct']),fontSize:17,fontWeight:FontWeight.bold))));
   Widget _boards(){
@@ -152,12 +169,15 @@ class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserv
     onTap:()=>Navigator.push(context,MaterialPageRoute(builder:(_)=>StockChartPage(baseUrl:_url.text.trim(),apiKey:_key.text.trim(),stocks:list,index:list.indexWhere((x)=>x['code']==r['code']).clamp(0,list.length-1).toInt())))));
   Widget _stocks(bool watch){
     final live=rows(_data['stocks']);
-    final list=watch?_watch.map((c)=>live.firstWhere((r)=>r['code']==c,orElse:()=>_watchRows[c]??<String,dynamic>{})).where((r)=>r.isNotEmpty).toList():live;
-    return list.isEmpty?Center(child:Text(watch?'暂无自选股，点击星标添加':'暂无候选股票，等待扫描')):ListView.builder(
-      key:PageStorageKey(watch?'watch':'leaders'),padding:const EdgeInsets.all(12),itemCount:list.length+1,itemBuilder:(_,i)=>i==0?Padding(padding:const EdgeInsets.only(bottom:8),child:Text(watch?'自选 · 非候选池报价可能为旧记录':'规则评分仅供观察，并非买入信号。',style:const TextStyle(color:Colors.white60,fontSize:12))):_stock(list[i-1],list));
+    final list=watch?_watch.map((c)=>live.firstWhere((r)=>r['code']==c,orElse:()=>_watchRows[c]??<String,dynamic>{})).where((r)=>r.isNotEmpty).toList():_strictOnly?live.where((r)=>r['strict']==true).toList():live;
+    return Column(children:[
+      if(!watch)Padding(padding:const EdgeInsets.all(10),child:SegmentedButton<bool>(segments:const [ButtonSegment(value:true,label:Text('严格精选')),ButtonSegment(value:false,label:Text('潜力观察'))],selected:{_strictOnly},onSelectionChanged:(v)=>setState(()=>_strictOnly=v.first))),
+      Padding(padding:const EdgeInsets.all(10),child:Text(watch?'自选 · 非候选池报价可能为旧记录':_strictOnly?'九项全部可核验并通过才入选，不为了凑数量放宽条件。':'评分按九要素通过数，待核验不计分。',style:const TextStyle(color:Colors.white60,fontSize:12))),
+      Expanded(child:list.isEmpty?Center(child:Text(watch?'暂无自选股':_strictOnly?'暂无严格符合全部条件的股票':'暂无观察股票，等待行情')):ListView.builder(key:PageStorageKey(watch?'watch':'leaders'),padding:const EdgeInsets.all(12),itemCount:list.length,itemBuilder:(_,i)=>_stock(list[i],list)))
+    ]);
   }
   @override Widget build(BuildContext context)=>Scaffold(
-    appBar:AppBar(title:const Text('龙头精选',style:TextStyle(fontWeight:FontWeight.bold)),actions:[IconButton(tooltip:'刷新',onPressed:_busy?null:()=>_request(),icon:const Icon(Icons.refresh)),IconButton(tooltip:'扫描',onPressed:_busy?null:()=>_request(triggerScan:true),icon:const Icon(Icons.radar)),IconButton(tooltip:'设置',onPressed:_settings,icon:const Icon(Icons.settings_outlined))]),
+    appBar:AppBar(title:const Text('龙头精选',style:TextStyle(fontWeight:FontWeight.bold)),actions:[IconButton(tooltip:'搜索',onPressed:_search,icon:const Icon(Icons.search)),IconButton(tooltip:'刷新',onPressed:_busy?null:()=>_request(),icon:const Icon(Icons.refresh)),IconButton(tooltip:'扫描',onPressed:_busy?null:()=>_request(triggerScan:true),icon:const Icon(Icons.radar)),IconButton(tooltip:'设置',onPressed:_settings,icon:const Icon(Icons.settings_outlined))]),
     body:Column(children:[
       if(_busy)const LinearProgressIndicator(minHeight:2),
       Padding(padding:const EdgeInsets.symmetric(horizontal:16,vertical:4),child:Row(children:[const Icon(Icons.circle,size:8,color:accent),const SizedBox(width:8),Expanded(child:Text(_status,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:12,color:Colors.white70)))])),
@@ -181,7 +201,7 @@ class StockChartPage extends StatefulWidget{
 }
 class _StockChartPageState extends State<StockChartPage>{
   late int _index;
-  String _period='1',_error='',_source='',_asOf='',_warning='';
+  String _period='daily',_error='',_source='',_asOf='',_warning='';
   bool _loading=true;
   int _generation=0;
   List<Map<String,dynamic>> _bars=[];
@@ -208,30 +228,30 @@ class _StockChartPageState extends State<StockChartPage>{
     final cached=_cache[cacheKey];
     setState((){_loading=true;_selected=null;_error='';_bars=[];_source='';_asOf='';_warning='';if(cached!=null){_show(cached);_warning='正在更新 · $_warning';}});
     try{
-      final path=_period=='daily'?'/api/v1/stocks/$code/daily':'/api/v1/stocks/$code/intraday?period=$_period';
-      final requestedCode=code,requestedPeriod=_period;
-      Map<String,dynamic> data;
-      try {
-        final res=await http.get(Uri.parse('${widget.baseUrl.replaceAll(RegExp(r'/+$'),'')}$path'),headers:{'X-API-Key':widget.apiKey}).timeout(const Duration(seconds:10));
-        if(res.statusCode!=200)throw Exception('HTTP ${res.statusCode}');
-        data=jsonDecode(res.body) as Map<String,dynamic>;
-        if(rows(data['items']).isEmpty)throw Exception('empty');
-      } catch (_) { data=await directChart(requestedCode,requestedPeriod); }
+      final data=await DirectMarket.instance.chart(code,_period);
+      if(rows(data['items']).isEmpty)throw Exception('empty');
       if(!mounted||generation!=_generation)return;
       if(_cache.length>=30)_cache.remove(_cache.keys.first);
       _cache[cacheKey]=data;setState(()=>_show(data));
     }catch(e){if(mounted&&generation==_generation)setState((){_error=friendly(e);if(_bars.isNotEmpty)_warning='保留上次成功数据 · $_warning';});}
     finally{if(mounted&&generation==_generation)setState(()=>_loading=false);}
   }
+  Widget _backtestPanel(){
+    final r=DirectMarket.technicalBacktest(_bars),events=rows(r['events']);
+    final avg=r['average_pct'] as num?;
+    return Card(child:ExpansionTile(title:const Text('技术子规则历史检验'),subtitle:Text('样本 '+val(r['count'])+' · 正收益 '+val(r['wins'])+' · 理论平均 '+(avg==null?'—':avg.toStringAsFixed(2)+'%')),
+      children:[const Padding(padding:EdgeInsets.all(12),child:Text('仅以历史日K形态、量能、均线子规则进行单股检验。收盘观察，下一日开盘假设成交，再下一日收盘退出。未含费用、涨停无法成交、复权及全部九要素，不代表实际收益或完整策略回测。')),
+        ...events.reversed.take(8).map((e)=>ListTile(dense:true,title:Text('观察 '+val(e['observed'])),subtitle:Text('假设持有 '+val(e['entry'])+' 至 '+val(e['exit'])),trailing:Text(pct(e['return_pct'])))) ]));
+  }
   void _selectBar(double x,double width){if(_bars.isEmpty)return;setState(()=>_selected=((x-12)/(width-24)*_bars.length).floor().clamp(0,_bars.length-1));}
   @override Widget build(BuildContext context)=>Scaffold(
     appBar:AppBar(title:Text('${val(stock['name'])}  $code'),actions:[IconButton(onPressed:_index>0?()=>_switch(-1):null,icon:const Icon(Icons.chevron_left)),IconButton(onPressed:_index+1<widget.stocks.length?()=>_switch(1):null,icon:const Icon(Icons.chevron_right))]),
     body:GestureDetector(onHorizontalDragEnd:(d){final v=d.primaryVelocity??0;if(v.abs()>150)_switch(v<0?1:-1);},child:ListView(padding:const EdgeInsets.all(14),children:[
-      Row(children:[Text(val(stock['latest_price']),style:TextStyle(fontSize:34,fontWeight:FontWeight.bold,color:direction(stock['change_pct']))),const SizedBox(width:16),Text(pct(stock['change_pct']),style:TextStyle(fontSize:22,color:direction(stock['change_pct']))),const Spacer(),Text('${_index+1}/${widget.stocks.length}',style:const TextStyle(color:Colors.white54))]),
+      Row(children:[Text(val(stock['latest_price']??(_bars.isNotEmpty?_bars.last['close']:null)),style:TextStyle(fontSize:34,fontWeight:FontWeight.bold,color:direction(stock['change_pct']))),const SizedBox(width:16),Text(pct(stock['change_pct']),style:TextStyle(fontSize:22,color:direction(stock['change_pct']))),const Spacer(),Text('${_index+1}/${widget.stocks.length}',style:const TextStyle(color:Colors.white54))]),
       Padding(padding:const EdgeInsets.symmetric(vertical:8),child:Text('${Popularity.instance.label(code)} · ${Popularity.instance.timestamp}',style:const TextStyle(color:Color(0xFFFFC777),fontSize:12))),
       const SizedBox(height:6),const Text('左右滑动切换股票',style:TextStyle(fontSize:12,color:Colors.white54)),
       const SizedBox(height:12),
-      Wrap(spacing:6,runSpacing:4,children:['1','5','15','30','60','daily'].map((p)=>ChoiceChip(label:Text(p=='daily'?'日K':p=='1'?'分时':'${p}分'),selected:_period==p,onSelected:(_){if(_period!=p){setState(()=>_period=p);_load();}})).toList()),
+      Wrap(spacing:6,runSpacing:4,children:['1','5','15','30','60','daily','weekly','monthly'].map((p)=>ChoiceChip(label:Text(p=='daily'?'日K':p=='weekly'?'周K':p=='monthly'?'月K':p=='1'?'分时':'${p}分'),selected:_period==p,onSelected:(_){if(_period!=p){setState(()=>_period=p);_load();}})).toList()),
       if(_loading)const LinearProgressIndicator(minHeight:2),
       if(_bars.isEmpty&&!_loading)Card(child:Padding(padding:const EdgeInsets.all(28),child:Column(children:[const Icon(Icons.cloud_off_outlined,size:38),const SizedBox(height:12),Text(_error.isEmpty?'暂无行情':_error,textAlign:TextAlign.center),const SizedBox(height:12),OutlinedButton.icon(onPressed:_load,icon:const Icon(Icons.refresh),label:const Text('重试'))]))),
       if(_bars.isNotEmpty)...[
@@ -243,10 +263,14 @@ class _StockChartPageState extends State<StockChartPage>{
           Row(mainAxisAlignment:MainAxisAlignment.spaceBetween,children:[Text(val(_bars.first['time']),style:const TextStyle(fontSize:10,color:Colors.white54)),Text(val(_bars.last['time']),style:const TextStyle(fontSize:10,color:Colors.white54))])
         ]))),
         Text('成交量：手 · ${_bars.length} 根',style:const TextStyle(fontSize:12,color:Colors.white54)),
+        if(_period!='1')Text('MA5 '+val(DirectMarket.ma(_bars,5)?.toStringAsFixed(2))+'  MA10 '+val(DirectMarket.ma(_bars,10)?.toStringAsFixed(2))+'  MA20 '+val(DirectMarket.ma(_bars,20)?.toStringAsFixed(2)),style:const TextStyle(fontSize:12,color:Colors.white70)),
+        if(_period!='1')Wrap(spacing:12,children:DirectMarket.indicators(_bars).entries.map((e)=>Text(e.key+' '+(e.value as num).toStringAsFixed(2),style:const TextStyle(color:Colors.white70,fontSize:11))).toList()),
+        if(_period=='daily')_backtestPanel(),
         Text(_warning,style:const TextStyle(fontSize:12,color:Colors.white54)),
         const SizedBox(height:10),
         Card(child:ListTile(title:Text(_selected==null?'最近一根 · 长按图表查看':'${val(_bars[_selected!]['time'])}'),subtitle:Text('开 ${val(_bars[_selected??(_bars.length-1)]['open'])}  高 ${val(_bars[_selected??(_bars.length-1)]['high'])}  低 ${val(_bars[_selected??(_bars.length-1)]['low'])}  收 ${val(_bars[_selected??(_bars.length-1)]['close'])}'),trailing:Text('量 ${val(_bars[_selected??(_bars.length-1)]['volume'])} 手'))),
       ],
+      if(stock['rules'] is Map)Card(child:Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text('华哥九要素 · '+val(stock['stage']),style:const TextStyle(fontSize:18,fontWeight:FontWeight.bold)),...((stock['rules'] as Map).entries.map((e)=>ListTile(dense:true,title:Text(val(e.key)),trailing:Text(val(e.value),style:TextStyle(color:e.value=='通过'?upColor:e.value=='不通过'?downColor:Colors.amber)))))]))),
       const SizedBox(height:12),const Text('规则评分仅用于研究观察，不构成买卖信号。',style:TextStyle(fontSize:12,color:Colors.white54))
     ])));
 }
@@ -302,6 +326,18 @@ class OhlcPainter extends CustomPainter {
       if(i==selected){canvas.drawLine(Offset(x,0),Offset(x,size.height),Paint()..color=Colors.white54..strokeWidth=1);canvas.drawCircle(Offset(x,y(c)),3,Paint()..color=accent);}
       if(daily){final p=Paint()..color=color;final yo=y(o),yc=y(c);final rect=Rect.fromLTRB(x-bodyW/2,yo<yc?yo:yc,x+bodyW/2,yo>yc?yo:yc);canvas.drawRect(rect.height<1?Rect.fromLTRB(x-bodyW/2,y(o)-.5,x+bodyW/2,y(o)+.5):rect,p);}
       else if(i>0){final prev=(bars[i-1]['close'] as num?)?.toDouble();if(prev!=null){final line=Paint()..color=accent..strokeWidth=1.6;canvas.drawLine(Offset(left+step*(i-.5),y(prev)),Offset(x,y(c)),line);}}
+    }
+      if(daily){
+      for(final pair in [(5,Colors.orangeAccent),(10,Colors.lightBlueAccent),(20,Colors.purpleAccent)]){
+        final n=pair.$1,pen=Paint()..color=pair.$2..strokeWidth=1.0;Offset? prior;
+        for(int i=n-1;i<bars.length;i++){
+          final avg=DirectMarket.ma(bars.sublist(0,i+1),n);
+          if(avg==null)continue;
+          final p=Offset(left+step*(i+.5),y(avg));
+          if(prior!=null)canvas.drawLine(prior,p,pen);
+          prior=p;
+        }
+      }
     }
   }
   @override

@@ -44,7 +44,11 @@ class Popularity extends ChangeNotifier {
   }
   String label(String code) {
     final r = items[code];
-    if (r != null) return '${stale ? '旧榜 ' : ''}同花顺 1h #${r['rank']}';
+    if (r != null) {
+      final change=r['change'] as num?;
+      final movement=change==null?'':change==0?' · 持平':change>0?' · ↑${change.toInt()}':' · ↓${change.abs().toInt()}';
+      return '${stale ? '旧榜 ' : ''}同花顺 1h #${r['rank']}$movement';
+    }
     if (stale || fetchedAt == null) return '同花顺 1h 暂无数据';
     return '同花顺 1h 未在返回榜单内';
   }
@@ -54,34 +58,3 @@ class Popularity extends ChangeNotifier {
   }
 }
 
-/// Direct Tencent fallback keeps chart access independent of backend upgrades.
-Future<Map<String,dynamic>> directChart(String code, String period) async {
-  if (!RegExp(r'^(60[0135]|00[0123])\d{3}$').hasMatch(code)) throw const FormatException('股票代码不支持');
-  final symbol = '${code.startsWith('6') ? 'sh' : 'sz'}$code';
-  final daily = period == 'daily';
-  final key = daily ? 'day' : 'm$period';
-  final uri = daily
-    ? Uri.https('web.ifzq.gtimg.cn','/appstock/app/fqkline/get',{'param':'$symbol,day,,,180,'})
-    : Uri.https('ifzq.gtimg.cn','/appstock/app/kline/mkline',{'param':'$symbol,m$period,,320'});
-  final response = await http.get(uri).timeout(const Duration(seconds:12));
-  if (response.statusCode != 200) throw Exception('HTTP ${response.statusCode}');
-  final body = jsonDecode(utf8.decode(response.bodyBytes));
-  final raw = body['data']?[symbol]?[key];
-  if (body['code'] != 0 || raw is! List) throw const FormatException('行情源无数据');
-  var bars = <Map<String,dynamic>>[];
-  for (final r in raw.whereType<List>()) {
-    if (r.length < 6) continue;
-    final o=number(r[1]), c=number(r[2]), h=number(r[3]), l=number(r[4]), v=number(r[5]);
-    if (o==null || c==null || h==null || l==null || l<=0 || l>o || l>c || h<o || h<c) continue;
-    var time='${r[0]}';
-    if (!daily && RegExp(r'^\d{12}$').hasMatch(time)) {
-      time='${time.substring(0,4)}-${time.substring(4,6)}-${time.substring(6,8)} ${time.substring(8,10)}:${time.substring(10,12)}';
-    }
-    bars.add({'time':time,'open':o,'close':c,'high':h,'low':l,'volume':v!=null&&v>=0?v:null});
-  }
-  bars.sort((a,b)=>'${a['time']}'.compareTo('${b['time']}'));
-  if (bars.isEmpty) throw const FormatException('暂无有效行情');
-  if (!daily) bars=bars.where((r)=>'${r['time']}'.substring(0,10)=='${bars.last['time']}'.substring(0,10)).toList();
-  return {'items':bars,'source':'腾讯财经 · 手机直连','as_of':bars.last['time'], 'volume_unit':'手',
-    'warning':'公开行情可能延迟；以图表日期为准。','stale':false};
-}
