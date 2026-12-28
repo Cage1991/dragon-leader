@@ -1,10 +1,10 @@
 # 龙头战法（Dragon Leader）
 
-面向 A 股短线研究的 Android 客户端 + FastAPI 后端。当前版本：**1.5.3**。
+面向 A 股短线研究的 Android 客户端 + FastAPI 后端。当前版本：**1.6.0**。
 
 ## 已纳入仓库的源码
 
-- `backend/app/`：FastAPI 服务、AKShare/东方财富行情适配、行业/概念板块快照、成分股查询、全市场股票快照、涨停池、连板梯队、规则评分、情绪观察、SQLite 扫描记录。
+- `backend/app/`：FastAPI 服务、AKShare/东方财富行情适配、行业/概念板块快照、成分股查询、全市场股票快照、涨停池、连板梯队、规则评分、情绪观察、SQLite 扫描记录；1.6.0 增加分钟线与日K历史数据 API。
 - `backend/Dockerfile`、`backend/docker-compose.yml`：后端容器化部署。
 - `mobile/`：Flutter Android 客户端，支持配置后台地址/API Key、刷新看板和手动触发扫描。
 - `backend/requirements.txt`：后端依赖。
@@ -45,7 +45,7 @@ Docker 部署：
 docker compose up -d --build
 ```
 
-## 重要配置
+## 行情 API（1.6.0）\n\n以下接口均要求请求头 `X-API-Key`：\n\n- `GET /api/v1/stocks/{code}/intraday?period=1`：分钟线，支持 `1`、`5`、`15`、`30`、`60` 分钟。\n- `GET /api/v1/stocks/{code}/daily?start_date=YYYYMMDD&end_date=YYYYMMDD&adjust=`：日K，默认最近约 180 天；`adjust` 支持空字符串、`qfq`、`hfq`。\n\n返回统一 OHLCV 字段：`time/open/close/high/low/volume/amount`，并附数据源和延迟风险提示。分钟线和日K目前是后端数据接口，**APK 尚未完成K线图形界面接入**；数据源接口可用性需在实际部署网络中验收。\n\n## 重要配置
 
 | 环境变量 | 默认值 | 说明 |
 |---|---|---|
