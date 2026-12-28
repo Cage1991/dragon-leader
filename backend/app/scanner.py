@@ -10,12 +10,18 @@ from time import monotonic
 
 _scan_lock = Lock()
 _retry_at = 0.0
+_multi_last_start = -1000.0
 
 def run_scan():
-    global _retry_at
+    global _retry_at, _multi_last_start
     if not _scan_lock.acquire(blocking=False):
         return {"status":"busy","warning":"扫描正在进行","sectors":[],"stocks":[]}
     try:
+        if settings.market_data_mode == "multi":
+            if monotonic() - _multi_last_start < 50:
+                return {"status":"cached","warning":"多源扫描间隔保护，请刷新看板","sectors":[],"stocks":[]}
+            _multi_last_start = monotonic()
+            return _scan_multi()
         remaining = _retry_at - monotonic()
         if remaining > 0:
             return {"status":"cooldown","retry_after":int(remaining)+1,
@@ -28,6 +34,28 @@ def run_scan():
         return result
     finally:
         _scan_lock.release()
+
+
+def _scan_multi():
+    from .multi_market import build_payload
+    now = datetime.now(ZoneInfo("Asia/Shanghai")).isoformat(timespec="seconds")
+    try:
+        payload = build_payload()
+    except Exception as exc:
+        msg = f"多源扫描失败：{type(exc).__name__}: {exc}"[:500]
+        payload = {"sectors": [], "industry_sectors": [], "concept_sectors": [], "stocks": [],
+                   "stock_count": 0, "error": msg, "warning": msg}
+        save_scan(now, "multi", "error", msg, 0, payload)
+        return {"scanned_at": now, "status": "error", "mode": "multi", "sector_count": 0, **payload}
+    count = payload["data_quality"]["total_boards"]
+    quality = payload["data_quality"]
+    status = "partial" if payload.get("stock_count") else "error"
+    if quality["quote_source"] and quality["computed_boards"]:
+        msg = f"多源扫描：{payload['stock_count']}只主板股票，{quality['computed_boards']}/{quality['total_boards']}个板块已计算；连板历史待补"
+    else:
+        msg = "行情或板块数据尚不完整，请查看数据质量"
+    save_scan(now, "multi", status, msg, count, payload)
+    return {"scanned_at": now, "status": status, "mode": "multi", "sector_count": count, **payload}
 
 def _limited(error):
     return any(token in str(error).lower() for token in ("ratelimit", "限流", "too many requests", "http 429"))

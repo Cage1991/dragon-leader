@@ -1,7 +1,7 @@
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 import re
-from fastapi import FastAPI, Header, HTTPException, Query
+from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Query
 import secrets
 from apscheduler.schedulers.background import BackgroundScheduler
 from .config import settings
@@ -31,11 +31,11 @@ async def lifespan(app: FastAPI):
     if scheduler.running:
         scheduler.shutdown(wait=False)
 
-app = FastAPI(title="Dragon Leader API", version="1.6.0", lifespan=lifespan)
+app = FastAPI(title="Dragon Leader API", version="1.7.0", lifespan=lifespan)
 
 @app.get("/health")
 def health():
-    return {"status":"ok","version":"1.6.0","scan_interval_seconds":settings.scan_interval_seconds,"market_data_mode":settings.market_data_mode}
+    return {"status":"ok","version":"1.7.0","scan_interval_seconds":settings.scan_interval_seconds,"market_data_mode":settings.market_data_mode}
 
 @app.get("/api/v1/dashboard")
 def dashboard(x_api_key: str = Header(default="")):
@@ -46,8 +46,16 @@ def dashboard(x_api_key: str = Header(default="")):
     return {"sectors":[],"warning":"尚无扫描记录，请先手动扫描"}
 
 @app.post("/api/v1/scan")
-def scan(x_api_key: str = Header(default="")):
+def scan(background_tasks: BackgroundTasks, x_api_key: str = Header(default="")):
     authorize(x_api_key)
+    if settings.market_data_mode == "multi":
+        # The old Android client has a 30-second POST timeout. A universe
+        # bootstrap takes longer; send the latest snapshot immediately.
+        background_tasks.add_task(run_scan)
+        history = list_scans(1)
+        payload = history[0]["payload"] if history else {"sectors": [], "stocks": []}
+        return {**payload, "status": "queued", "scanned_at": history[0]["scanned_at"] if history else None,
+                "data_source": "扫描已排队，请刷新 · " + str(payload.get("data_source", "正在初始化"))}
     return run_scan()
 
 @app.get("/api/v1/stocks")
@@ -94,7 +102,11 @@ def daily(code: str, start_date: str = Query(default=""), end_date: str = Query(
 def constituents(kind: str, name: str, x_api_key: str = Header(default="")):
     authorize(x_api_key)
     try:
-        items = get_board_constituents(kind,name)
+        if settings.market_data_mode == "multi":
+            from .multi_market import get_constituents
+            items = get_constituents(kind, name)
+        else:
+            items = get_board_constituents(kind,name)
         return {"kind":kind,"name":name,"count":len(items),"items":items}
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"成分股获取失败，未返回虚假数据：{exc}") from exc
