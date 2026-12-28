@@ -1,3 +1,4 @@
+import 'package:dragon_leader/gbk.dart';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -55,5 +56,12 @@ void main(){
     final limited=DirectMarket(client:MockClient((req)async{rateCalls++;return http.Response('',429);}));
     await expectLater(limited.page('m:1+t:2',1),throwsStateError);
     expect(rateCalls,1);
+  });
+  test('GBK decoder preserves domestic names and Tencent timestamps are dated',(){
+    expect(decodeGbk([0xc6,0xd6,0xb7,0xa2,0xd2,0xf8,0xd0,0xd0]),'浦发银行');
+    final f=List<String>.filled(50,'');f[1]='浦发银行';f[2]='600000';f[3]='11.10';f[4]='10.9';f[5]='11';f[6]='123';f[30]='20261228161459';f[32]='1.83';f[33]='11.2';f[34]='10.8';f[35]='11.1/123/135000';
+    final a=DirectMarket.parseTencentQuotes('v_sh600000="'+f.join('~')+'";');
+    expect(a.single['quote_time'],'2026-12-28 16:14:59');expect(a.single['name'],'浦发银行');expect(a.single['volume'],123);
+    expect(DirectMarket.sinaQuote({'code':'600000','name':'浦发银行','trade':'11.10','settlement':'10.90','volume':100})?['quote_time'],null);
   });
 }
