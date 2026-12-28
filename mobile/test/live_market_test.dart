@@ -20,17 +20,23 @@ void main(){
       }
     }
   },skip:!live,timeout:const Timeout(Duration(minutes:2)));
-  test('public market, market boards and constituents',()async{
+  test('public main-board market coverage and dated quotes',()async{
     SharedPreferences.setMockInitialValues({});
     final m=DirectMarket();
     final q=await m.lookup('600000');
     expect(q['code'],'600000');
     final d=await m.dashboard();
+    print('market stocks: '+d['stock_count'].toString()+' quality: '+d['data_quality'].toString()+' source: '+d['data_source'].toString());
     expect(number(d['stock_count'])??0,greaterThan(1000));
-    final industry=listRows(d['industry_sectors']),concept=listRows(d['concept_sectors']);
-    expect(industry,isNotEmpty);expect(concept,isNotEmpty);
+    expect(listRows(d['stocks']).every((r)=>isMain(r['code'].toString())),true);
+  },skip:!live,timeout:const Timeout(Duration(minutes:5)));
+  test('industry and concept board directories and main-board constituents',()async{
+    final m=DirectMarket();
+    final industry=await m.listing('m:90+t:2',(r)=>DirectMarket.board(r,'industry'));
+    final concept=await m.listing('m:90+t:3',(r)=>DirectMarket.board(r,'concept'));
     final members=await m.constituents(industry.first['code'] as String);
+    print('industry: '+industry.length.toString()+' concept: '+concept.length.toString()+' board members: '+members.length.toString()+' quality: '+m.listingQuality.toString());
+    expect(industry,isNotEmpty);expect(concept,isNotEmpty);
     expect(members,isNotEmpty);expect(members.every((r)=>isMain(r['code'].toString())),true);
-    print('market stocks: '+d['stock_count'].toString()+' industry: '+industry.length.toString()+' concept: '+concept.length.toString()+' board members: '+members.length.toString()+' source: '+d['data_source'].toString());
   },skip:!live,timeout:const Timeout(Duration(minutes:5)));
 }
