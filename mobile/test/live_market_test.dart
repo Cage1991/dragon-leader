@@ -1,7 +1,9 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:dragon_leader/direct_market.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 const live=bool.fromEnvironment('LIVE_MARKET_TEST');
 void main(){
+  TestWidgetsFlutterBinding.ensureInitialized();
   test('actual dated Shanghai and Shenzhen daily and one-minute bars',()async{
     final m=DirectMarket();
     for(final code in ['600000','000001']){
@@ -15,4 +17,17 @@ void main(){
       }
     }
   },skip:!live,timeout:const Timeout(Duration(minutes:2)));
+  test('public market, market boards and constituents',()async{
+    SharedPreferences.setMockInitialValues({});
+    final m=DirectMarket();
+    final q=await m.lookup('600000');
+    expect(q['code'],'600000');
+    final d=await m.dashboard();
+    expect(number(d['stock_count'])??0,greaterThan(1000));
+    final industry=listRows(d['industry_sectors']),concept=listRows(d['concept_sectors']);
+    expect(industry,isNotEmpty);expect(concept,isNotEmpty);
+    final members=await m.constituents(industry.first['code'] as String);
+    expect(members,isNotEmpty);expect(members.every((r)=>isMain(r['code'].toString())),true);
+    print('market stocks: '+d['stock_count'].toString()+' industry: '+industry.length.toString()+' concept: '+concept.length.toString()+' board members: '+members.length.toString()+' source: '+d['data_source'].toString());
+  },skip:!live,timeout:const Timeout(Duration(minutes:5)));
 }
