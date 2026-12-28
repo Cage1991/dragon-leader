@@ -175,7 +175,7 @@ class OhlcPainter extends CustomPainter {
       final color=up?Colors.red:Colors.green;
       wick.color=color;
       canvas.drawLine(Offset(x,y(h)),Offset(x,y(l)),wick);
-      if(daily){final p=Paint()..color=color;final rect=Rect.fromLTRB(x-bodyW/2,y(o),x+bodyW/2,y(c));canvas.drawRect(rect.height<1?Rect.fromLTRB(x-bodyW/2,y(o)-.5,x+bodyW/2,y(o)+.5):rect,p);}
+      if(daily){final p=Paint()..color=color;final yo=y(o),yc=y(c);final rect=Rect.fromLTRB(x-bodyW/2,yo<yc?yo:yc,x+bodyW/2,yo>yc?yo:yc);canvas.drawRect(rect.height<1?Rect.fromLTRB(x-bodyW/2,y(o)-.5,x+bodyW/2,y(o)+.5):rect,p);}
       else if(i>0){final prev=(bars[i-1]['close'] as num?)?.toDouble();if(prev!=null){final line=Paint()..color=Colors.blue..strokeWidth=1.6;canvas.drawLine(Offset(left+step*(i-.5),y(prev)),Offset(x,y(c)),line);}}
     }
   }
