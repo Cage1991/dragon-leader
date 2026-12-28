@@ -1,20 +1,68 @@
 # 龙头战法（Dragon Leader）
 
-本仓库用于龙头战法行情监控、板块分析与策略研究。
+面向 A 股短线研究的 Android 客户端 + FastAPI 后端。当前版本：**1.5.3**。
 
-## 项目目标
+## 已纳入仓库的源码
 
-- Android 客户端
-- 可部署的后端服务
-- 行业、概念及成分股监控
-- 龙头梯队与板块异动分析
-- 市场情绪周期、炸板率与封板质量分析
-- 分时图、日 K 图与历史回测
+- `backend/app/`：FastAPI 服务、AKShare/东方财富行情适配、行业/概念板块快照、成分股查询、全市场股票快照、涨停池、连板梯队、规则评分、情绪观察、SQLite 扫描记录。
+- `backend/Dockerfile`、`backend/docker-compose.yml`：后端容器化部署。
+- `mobile/`：Flutter Android 客户端，支持配置后台地址/API Key、刷新看板和手动触发扫描。
+- `backend/requirements.txt`：后端依赖。
 
-## 当前交付状态
+## Android APK
 
-仓库已初始化。完整应用源码、APK 云端构建、安装验证和生产环境部署仍需逐项完成；请勿将本仓库初始化状态视为可安装成品。
+GitHub Actions 已完成一次 Android release 构建：
 
-## 风险提示
+- Workflow run：`52184579663`
+- Artifact：`dragon-leader-android-apk`
+- 构建产物：`app-release.apk`（约 49.5 MB）
+- 构建结果：成功；APK 尚未完成真实设备安装与运行验收。
 
-本项目用于市场数据分析与策略研究，不构成投资建议。
+请从 GitHub 仓库 Actions 页面打开对应 run，在 Artifacts 区下载 APK。Artifact 有效期有限；正式长期分发应创建 GitHub Release 并附加 APK。
+
+## 后端本地启动
+
+在 `backend/` 目录：
+
+```bash
+python -m venv .venv
+# Windows: .venv\\Scripts\\activate
+# macOS/Linux: source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env
+```
+
+编辑 `.env`，设置至少 24 位随机 `DRAGON_API_KEY`，然后运行：
+
+```uvicorn app.main:app --host 0.0.0.0 --port 8000
+```
+
+健康检查：`GET /health`。API 使用 `X-API-Key` 请求头鉴权。交互式接口文档：`/docs`。
+
+Docker 部署：
+
+```bash
+docker compose up -d --build
+```
+
+## 重要配置
+
+| 环境变量 | 默认值 | 说明 |
+|---|---|---|
+| `DRAGON_API_KEY` | 弱默认值（启动时拒绝） | 必须替换为至少 24 位随机密钥 |
+| `DRAGON_DB_PATH` | `/data/dragon.db` | SQLite 数据库位置 |
+| `SCAN_INTERVAL_SECONDS` | `60` | 自动扫描间隔，最小 60 秒 |
+| `ENABLE_SCHEDULER` | `true` | 是否启用后台定时扫描 |
+| `MARKET_DATA_MODE` | `akshare` | 真实行情适配模式；不提供模拟行情兜底 |
+
+## 当前验收边界与已知限制
+
+1. GitHub Actions 构建成功只证明 APK 编译产物已生成，不代表已在用户手机上安装、联网或完成端到端验收。
+2. 行情依赖 AKShare 对接的东方财富公开接口；接口可用性、字段变化、限流和网络可达性会影响数据完整度。当前不是有 SLA 的付费实时行情服务，不能承诺严格 1 分钟实时性。
+3. 规则评分是透明的观察排序，不是预测模型，也不产生自动买卖指令。
+4. 后端尚未部署到用户可访问的中国内地公网服务器。需要服务器地址、域名/HTTPS 与密钥配置后，Android 客户端才能远程使用。
+5. 分时图、日 K 图、历史回测及实盘级交易能力不应视为已完成，须以实际代码与验收为准。
+
+## 安全提示
+
+不要把真实 API Key 提交到 Git 仓库。生产环境应启用 HTTPS、限制访问来源、定期轮换密钥并备份 SQLite 数据。项目仅用于行情研究，不构成投资建议。
