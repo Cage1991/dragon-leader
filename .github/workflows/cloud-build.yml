@@ -54,11 +54,11 @@ jobs:
         run: flutter test --dart-define=LIVE_MARKET_TEST=true test/live_market_test.dart
       - name: Build release APK
         working-directory: mobile
-        run: flutter build apk --release
+        run: flutter build apk --release --split-per-abi
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: dragon-leader-android-apk
-          path: mobile/build/app/outputs/flutter-apk/app-release.apk
+          path: mobile/build/app/outputs/flutter-apk/app-*-release.apk
           if-no-files-found: error
           retention-days: 14
