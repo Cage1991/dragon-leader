@@ -31,9 +31,20 @@ class DirectMarket {
     return jsonDecode(utf8.decode(r.bodyBytes));
   }
   Future<DataRow> page(String fs,int pn) async {
-    final j=await json(Uri.https(host,'/api/qt/clist/get',{'pn':'$pn','pz':'500','po':'1','np':'1','fltt':'2','invt':'2','fid':'f12','fs':fs.replaceAll('+',' '),'fields':fields}));
-    if(j is! Map||j['data'] is! Map)throw StateError('无行情数据');
-    return Map<String,dynamic>.from(j['data']);
+    for(int attempt=0;;attempt++){
+      try{
+        final j=await json(Uri.https(host,'/api/qt/clist/get',{'pn':'$pn','pz':'500','po':'1','np':'1','fltt':'2','invt':'2','fid':'f12','fs':fs.replaceAll('+',' '),'fields':fields}));
+        if(j is! Map||j['data'] is! Map)throw StateError('无行情数据');
+        return Map<String,dynamic>.from(j['data']);
+      }catch(e){
+        final msg=e.toString();
+        final transient=e is TimeoutException||msg.contains('HTTP 502')||msg.contains('HTTP 503')||msg.contains('HTTP 504')||msg.contains('Connection reset');
+        // Retry short-lived upstream/gateway errors with bounded backoff. Never
+        // retry a 429, authentication denial, or malformed response.
+        if(!transient||attempt>=2)rethrow;
+        await Future<void>.delayed(Duration(seconds:2*(attempt+1)));
+      }
+    }
   }
   static DataRow? quote(DataRow q) {
     final code=(q['f12']??'').toString(),name=(q['f14']??'').toString();
@@ -51,7 +62,9 @@ class DirectMarket {
   }
   Future<List<DataRow>> listing(String fs,DataRow? Function(DataRow) normalize,{int maxPages=100})async{
     final data=<String,DataRow>{},rawIds=<String>{};int expected=0,received=0,pages=0;String? problem;
+    final started=DateTime.now();
     for(int p=1;p<=maxPages;p++){
+      if(DateTime.now().difference(started).inSeconds>110){problem='分页时间预算已到';break;}
       try{
         final d=await page(fs,p),raw=listRows(d['diff']);expected=number(d['total'])?.toInt()??expected;pages=p;
         final before=rawIds.length;received+=raw.length;
@@ -59,7 +72,7 @@ class DirectMarket {
         if(raw.isEmpty||expected>0&&rawIds.length>=expected)break;
         if(rawIds.length==before){problem='重复分页，已停止';break;}
         if(expected<=0&&raw.length<500)break;
-        await Future<void>.delayed(const Duration(milliseconds:240));
+        await Future<void>.delayed(const Duration(milliseconds:1000));
       }catch(e){problem=e.toString();break;}
     }
     final quality={'expected':expected,'received':received,'unique':rawIds.length,'normalized':data.length,'pages':pages,'complete':expected>0&&rawIds.length>=expected&&problem==null,'error':problem};
