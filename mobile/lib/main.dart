@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'direct_market.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide DataRow;
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -228,7 +228,7 @@ class _StockChartPageState extends State<StockChartPage>{
     final avg=r['average_pct'] as num?;
     return Card(child:ExpansionTile(title:const Text('技术子规则历史检验'),subtitle:Text('样本 '+val(r['count'])+' · 正收益 '+val(r['wins'])+' · 理论平均 '+(avg==null?'—':avg.toStringAsFixed(2)+'%')),
       children:[const Padding(padding:EdgeInsets.all(12),child:Text('仅以历史日K形态、量能、均线子规则进行单股检验。收盘观察，下一日开盘假设成交，再下一日收盘退出。未含费用、涨停无法成交、复权及全部九要素，不代表实际收益或完整策略回测。')),
-        ...events.reversed.take(8).map((e)=>ListTile(dense:true,title:Text('观察 '+val(e['observed'])),subtitle:Text('假设持有 '+val(e['entry'])+' 至 '+val(e['exit'])),trailing:Text(pct(e['return_pct']))) ]));
+        ...events.reversed.take(8).map((e)=>ListTile(dense:true,title:Text('观察 '+val(e['observed'])),subtitle:Text('假设持有 '+val(e['entry'])+' 至 '+val(e['exit'])),trailing:Text(pct(e['return_pct'])))) ]));
   }
   @override Widget build(BuildContext context)=>Scaffold(
     appBar:AppBar(title:Text('${val(stock['name'])}  $code'),actions:[IconButton(onPressed:_index>0?()=>_switch(-1):null,icon:const Icon(Icons.chevron_left)),IconButton(onPressed:_index+1<widget.stocks.length?()=>_switch(1):null,icon:const Icon(Icons.chevron_right))]),
@@ -255,7 +255,7 @@ class _StockChartPageState extends State<StockChartPage>{
         const SizedBox(height:10),
         Card(child:ListTile(title:const Text('最近一根'),subtitle:Text('开 ${val(_bars.last['open'])}  高 ${val(_bars.last['high'])}  低 ${val(_bars.last['low'])}  收 ${val(_bars.last['close'])}'),trailing:Text(val(_bars.last['volume'])))),
       ],
-      if(stock['rules'] is Map)Card(child:Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text('华哥九要素 · '+val(stock['stage']),style:const TextStyle(fontSize:18,fontWeight:FontWeight.bold)),...((stock['rules'] as Map).entries.map((e)=>ListTile(dense:true,title:Text(val(e.key)),trailing:Text(val(e.value),style:TextStyle(color:e.value=='通过'?upColor:e.value=='不通过'?downColor:Colors.amber))))]))),
+      if(stock['rules'] is Map)Card(child:Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text('华哥九要素 · '+val(stock['stage']),style:const TextStyle(fontSize:18,fontWeight:FontWeight.bold)),...((stock['rules'] as Map).entries.map((e)=>ListTile(dense:true,title:Text(val(e.key)),trailing:Text(val(e.value),style:TextStyle(color:e.value=='通过'?upColor:e.value=='不通过'?downColor:Colors.amber)))))]))),
       const SizedBox(height:12),const Text('规则评分仅用于研究观察，不构成买卖信号。',style:TextStyle(fontSize:12,color:Colors.white54))
     ])));
 }
