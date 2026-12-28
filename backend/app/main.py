@@ -12,7 +12,7 @@ from .market import get_board_constituents, get_intraday_bars, get_daily_bars
 scheduler = BackgroundScheduler(timezone="Asia/Shanghai")
 
 def validate_code(code: str):
-    if not re.fullmatch(r"\\d{6}", code):
+    if not re.fullmatch(r"\d{6}", code):
         raise HTTPException(status_code=400, detail="股票代码必须为6位数字")
 
 def authorize(x_api_key):
@@ -78,7 +78,7 @@ def daily(code: str, start_date: str = Query(default=""), end_date: str = Query(
     today=datetime.now().strftime("%Y%m%d")
     end=end_date or today
     start=start_date or (datetime.now()-timedelta(days=180)).strftime("%Y%m%d")
-    if not re.fullmatch(r"\\d{8}",start) or not re.fullmatch(r"\\d{8}",end):
+    if not re.fullmatch(r"\d{8}",start) or not re.fullmatch(r"\d{8}",end):
         raise HTTPException(status_code=400,detail="日期格式必须为YYYYMMDD")
     if start>end:
         raise HTTPException(status_code=400,detail="开始日期不能晚于结束日期")
