@@ -1,152 +1,251 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
-void main() => runApp(const DragonApp());
+const upColor = Color(0xFFFF6378);
+const downColor = Color(0xFF35C9A2);
+const accent = Color(0xFF70A3FF);
+String val(dynamic x) => x == null ? '—' : x.toString();
+String pct(dynamic x) => x is num ? '${x >= 0 ? "+" : ""}${x.toStringAsFixed(2)}%' : '—';
+Color direction(dynamic x) => x is num ? (x >= 0 ? upColor : downColor) : Colors.grey;
+List<Map<String,dynamic>> rows(dynamic x) => x is List ? x.whereType<Map>().map((r)=>Map<String,dynamic>.from(r)).toList() : [];
+String friendly(Object e) {
+  final s=e.toString();
+  if(s.contains('401')) return 'API Key 不正确，请检查连接设置。';
+  if(s.contains('502')||s.contains('503')||s.contains('429')) return '行情源暂不可用，请稍后重试。';
+  if(e is TimeoutException) return '连接超时，请检查网络或稍后刷新。';
+  return '暂时无法获取数据，请检查连接后重试。';
+}
 
+void main()=>runApp(const DragonApp());
 class DragonApp extends StatelessWidget {
   const DragonApp({super.key});
-  @override
-  Widget build(BuildContext context) => MaterialApp(
-    title: '龙头战法',
-    theme: ThemeData(colorSchemeSeed: const Color(0xFFB42318), useMaterial3: true),
-    home: const DashboardPage(),
-  );
+  @override Widget build(BuildContext context)=>MaterialApp(
+    title:'龙头战法',debugShowCheckedModeBanner:false,
+    theme:ThemeData(useMaterial3:true,brightness:Brightness.dark,
+      colorScheme:ColorScheme.fromSeed(seedColor:accent,brightness:Brightness.dark),
+      scaffoldBackgroundColor:const Color(0xFF10141D),
+      inputDecorationTheme:const InputDecorationTheme(border:OutlineInputBorder())),
+    home:const DashboardPage());
 }
-
 class DashboardPage extends StatefulWidget {
   const DashboardPage({super.key});
-  @override
-  State<DashboardPage> createState() => _DashboardPageState();
+  @override State<DashboardPage> createState()=>_DashboardPageState();
 }
-
-class _DashboardPageState extends State<DashboardPage> {
-  final _url = TextEditingController();
-  final _key = TextEditingController();
-  bool _busy = false;
-  String _status = '请先配置后台地址和 API Key';
-  List<dynamic> _sectors = [];
-  List<dynamic> _stocks = [];
-  String _sentiment = '等待扫描';
-
-  @override
-  void initState() { super.initState(); _loadConfig(); }
-
+class _DashboardPageState extends State<DashboardPage> with WidgetsBindingObserver {
+  final _url=TextEditingController(),_key=TextEditingController();
+  final _pages=PageController();
+  int _page=0;
+  bool _busy=false,_active=true,_industry=true;
+  Timer? _timer;
+  String _status='请设置后台连接';
+  Map<String,dynamic> _data={};
+  List<String> _watch=[];
+  final Map<String,Map<String,dynamic>> _watchRows={};
+  @override void initState(){
+    super.initState(); WidgetsBinding.instance.addObserver(this); _loadConfig();
+    _timer=Timer.periodic(const Duration(seconds:60),(_){if(_active&&_url.text.isNotEmpty&&_key.text.isNotEmpty) _request();});
+  }
+  @override void didChangeAppLifecycleState(AppLifecycleState state){_active=state==AppLifecycleState.resumed;}
+  @override void dispose(){_timer?.cancel();WidgetsBinding.instance.removeObserver(this);_url.dispose();_key.dispose();_pages.dispose();super.dispose();}
   Future<void> _loadConfig() async {
-    final p = await SharedPreferences.getInstance();
-    _url.text = p.getString('api_url') ?? '';
-    _key.text = p.getString('api_key') ?? '';
+    final p=await SharedPreferences.getInstance();
+    if(!mounted)return;
+    _url.text=p.getString('api_url')??'';
+    _key.text=p.getString('api_key')??'';
+    _watch=p.getStringList('watchlist')??[];
+    try{
+      for(final item in rows(jsonDecode(p.getString('watch_rows')??'[]'))){_watchRows[val(item['code'])]=item;}
+    }catch(_){}
+    setState((){});
+    if(_url.text.isNotEmpty&&_key.text.isNotEmpty)await _request();
   }
-
-  Future<void> _saveConfig() async {
-    final p = await SharedPreferences.getInstance();
-    await p.setString('api_url',_url.text.trim());
-    await p.setString('api_key',_key.text.trim());
-  }
-
   Future<void> _request({bool triggerScan=false}) async {
-    if (_busy) return;
-    setState(() { _busy=true; _status='正在连接后台…'; });
-    try {
-      await _saveConfig();
-      final base=_url.text.trim().replaceAll(RegExp(r'/$'),'');
+    if(_busy||!mounted)return;
+    if(_url.text.trim().isEmpty||_key.text.trim().isEmpty){
+      setState(()=>_status='请先配置后台地址和 API Key');return;
+    }
+    setState(()=>_busy=true);
+    try{
+      final p=await SharedPreferences.getInstance();
+      await p.setString('api_url',_url.text.trim());await p.setString('api_key',_key.text.trim());
+      final base=_url.text.trim().replaceAll(RegExp(r'/+$'),'');
       final uri=Uri.parse('$base/api/v1/${triggerScan?'scan':'dashboard'}');
-      final response=triggerScan
-        ? await http.post(uri,headers:{'X-API-Key':_key.text.trim()}).timeout(const Duration(seconds:30))
-        : await http.get(uri,headers:{'X-API-Key':_key.text.trim()}).timeout(const Duration(seconds:20));
-      if(response.statusCode!=200) throw Exception('HTTP ${response.statusCode}: ${response.body}');
+      final headers={'X-API-Key':_key.text.trim()};
+      final response=await (triggerScan?http.post(uri,headers:headers):http.get(uri,headers:headers)).timeout(const Duration(seconds:25));
+      if(response.statusCode!=200)throw Exception('HTTP ${response.statusCode}');
       final data=jsonDecode(response.body) as Map<String,dynamic>;
-      if(!mounted) return;
-      setState(() {
-        _sectors=(data['sectors'] as List?)??[];
-        _stocks=(data['stocks'] as List?)??[];
-        _sentiment=((data['market_sentiment'] as Map?)?['phase']??'数据不足').toString();
-        _status='连接成功 · ${data['scanned_at']??'等待扫描'} · ${data['data_source']??'数据源状态未知'}';
+      if(!mounted)return;
+      setState((){
+        if(!triggerScan||_data.isEmpty)_data=data;
+        _status=triggerScan?'扫描已提交，稍后自动刷新':'${data['data_source']??'已连接'}';
+        for(final r in rows(data['stocks'])){if(_watch.contains(val(r['code'])))_watchRows[val(r['code'])]=r;}
       });
-    } catch(e) { if(mounted) setState(()=>_status='连接失败：$e'); }
-    finally { if(mounted) setState(()=>_busy=false); }
+    }catch(e){if(mounted)setState(()=>_status='${friendly(e)}${_data.isNotEmpty?' · 保留上次数据':''}');}
+    finally{if(mounted)setState(()=>_busy=false);}
   }
-
-  @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('龙头战法 · 监测终端')),
-    body: RefreshIndicator(onRefresh:()=>_request(),child:ListView(padding:const EdgeInsets.all(16),children:[
-      TextField(controller:_url,decoration:const InputDecoration(labelText:'后台 API 地址',hintText:'https://api.example.com')),
-      TextField(controller:_key,obscureText:true,decoration:const InputDecoration(labelText:'API Key')),
-      const SizedBox(height:12),
-      Wrap(spacing:10,children:[
-        FilledButton(onPressed:_busy?null:()=>_request(),child:const Text('刷新数据')),
-        OutlinedButton(onPressed:_busy?null:()=>_request(triggerScan:true),child:const Text('立即扫描')),
-      ]),
-      const SizedBox(height:12),Text(_status,style:Theme.of(context).textTheme.bodySmall),
-      const SizedBox(height:8),Text('市场情绪：$_sentiment',style:Theme.of(context).textTheme.titleMedium),
-      const SizedBox(height:12),Text('板块热度排行',style:Theme.of(context).textTheme.titleLarge),
-      if(_sectors.isEmpty) const Padding(padding:EdgeInsets.symmetric(vertical:32),child:Center(child:Text('暂无数据。连接后台后下拉刷新。'))),
-      ..._sectors.map((item){final s=item as Map<String,dynamic>;final pct=s['change_pct'];return Card(child:ListTile(
-        title:Text('${s['name']??'-'}'),
-        subtitle:Text('热度分 ${s['heat_score']??'-'} · 上涨宽度 ${s['up_breadth_pct']??'暂无'}'),
-        trailing:Text(pct==null?'--':'${pct>0?'+':''}$pct%',style:TextStyle(fontWeight:FontWeight.bold,color:(pct is num&&pct>=0)?Colors.red:Colors.green)),
-      ));}),
-      const SizedBox(height:18),Text('龙头候选观察（规则评分）',style:Theme.of(context).textTheme.titleLarge),
-      const Text('分数仅用于排序观察，不代表买入信号。'),
-      ..._stocks.take(30).map((item){final s=item as Map<String,dynamic>;return Card(child:ListTile(
-        title:Text('${s['name']??'-'}  ${s['code']??''}'),
-        subtitle:Text('${s['stage']??'观察'} · 涨幅 ${s['change_pct']??'--'}% · ${((s['score_reasons'] as List?)??[]).join('、')}'),
-        trailing:Text('${s['leader_score']??'--'}分',style:const TextStyle(fontWeight:FontWeight.bold)),
-        onTap:()=>Navigator.of(context).push(MaterialPageRoute(builder:(_)=>StockChartPage(baseUrl:_url.text.trim(),apiKey:_key.text.trim(),code:'${s['code']}',name:'${s['name']}'))),
-      ));}),
-      const Padding(padding:EdgeInsets.only(top:24),child:Text('风险提示：评分仅为观察排序，不构成买卖建议。')),
-    ])),
-  );
-}
-
-
-class StockChartPage extends StatefulWidget {
-  final String baseUrl, apiKey, code, name;
-  const StockChartPage({super.key,required this.baseUrl,required this.apiKey,required this.code,required this.name});
-  @override
-  State<StockChartPage> createState()=>_StockChartPageState();
-}
-
-class _StockChartPageState extends State<StockChartPage> {
-  bool _daily=false, _loading=true;
-  String _period='1', _error='';
-  List<Map<String,dynamic>> _bars=[];
-  @override
-  void initState(){super.initState();_load();}
-  Future<void> _load() async {
-    setState(()=>_loading=true);
-    try {
-      final path=_daily
-        ? '/api/v1/stocks/${widget.code}/daily'
-        : '/api/v1/stocks/${widget.code}/intraday?period=$_period';
-      final response=await http.get(Uri.parse('${widget.baseUrl.replaceAll(RegExp(r'/$'),'')}$path'),headers:{'X-API-Key':widget.apiKey}).timeout(const Duration(seconds:25));
-      if(response.statusCode!=200) throw Exception('HTTP ${response.statusCode}: ${response.body}');
-      final body=jsonDecode(response.body) as Map<String,dynamic>;
-      final rows=(body['items'] as List? ?? []).cast<Map>().map((e)=>Map<String,dynamic>.from(e)).toList();
-      if(mounted)setState(()=>_bars=rows);
-    } catch(e){if(mounted)setState(()=>_error=e.toString());}
-    finally{if(mounted)setState(()=>_loading=false);}
+  Future<void> _toggle(Map<String,dynamic> item) async {
+    final code=val(item['code']);
+    setState((){if(_watch.contains(code)){_watch.remove(code);_watchRows.remove(code);}else{_watch.add(code);_watchRows[code]=item;}});
+    final p=await SharedPreferences.getInstance();await p.setStringList('watchlist',_watch);
+    await p.setString('watch_rows',jsonEncode(_watchRows.values.toList()));
   }
-  @override
-  Widget build(BuildContext context)=>Scaffold(
-    appBar:AppBar(title:Text('${widget.name} · ${widget.code}')),
-    body:ListView(padding:const EdgeInsets.all(16),children:[
-      SegmentedButton<bool>(segments:const [ButtonSegment(value:false,label:Text('分时')),ButtonSegment(value:true,label:Text('日K'))],selected:{_daily},onSelectionChanged:(v){setState(()=>_daily=v.first);_load();}),
-      if(!_daily) Padding(padding:const EdgeInsets.symmetric(vertical:12),child:Wrap(spacing:8,children:['1','5','15','30','60'].map((p)=>ChoiceChip(label:Text('$p分钟'),selected:_period==p,onSelected:(_){setState(()=>_period=p);_load();})).toList())),
+  Future<void> _settings() async {
+    await showModalBottomSheet<void>(context:context,isScrollControlled:true,builder:(ctx)=>Padding(
+      padding:EdgeInsets.fromLTRB(20,24,20,MediaQuery.of(ctx).viewInsets.bottom+24),
+      child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+        Text('连接设置',style:Theme.of(ctx).textTheme.headlineSmall),const SizedBox(height:16),
+        TextField(controller:_url,keyboardType:TextInputType.url,decoration:const InputDecoration(labelText:'后台 API 地址')),
+        const SizedBox(height:12),TextField(controller:_key,obscureText:true,decoration:const InputDecoration(labelText:'API Key')),
+        const SizedBox(height:14),FilledButton(onPressed:(){Navigator.pop(ctx);_request();},child:const Text('保存并连接'))
+      ]))));
+  }
+  Widget _metric(String label,dynamic value)=>Expanded(child:Card(child:Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text(label,style:const TextStyle(color:Colors.white60,fontSize:12)),const SizedBox(height:8),Text(val(value),style:const TextStyle(fontSize:22,fontWeight:FontWeight.w700))]))));
+  Widget _home(){
+    final q=_data['data_quality'] is Map?_data['data_quality'] as Map:{};
+    final m=_data['market_sentiment'] is Map?_data['market_sentiment'] as Map:{};
+    return ListView(padding:const EdgeInsets.all(16),children:[
+      Text('市场概览',style:Theme.of(context).textTheme.headlineSmall),
       const SizedBox(height:12),
-      if(_loading) const Center(child:Padding(padding:EdgeInsets.all(32),child:CircularProgressIndicator())),
-      if(_error.isNotEmpty) Text('数据加载失败：$_error'),
-      if(!_loading&&_error.isEmpty&&_bars.isEmpty) const Text('当前没有可用K线数据。'),
-      if(_bars.isNotEmpty) SizedBox(height:280,child:CustomPaint(painter:OhlcPainter(_bars,daily:_daily),child:const SizedBox.expand())),
-      if(_bars.isNotEmpty) Text('共 ${_bars.length} 根 · 数据源：东方财富公开接口（AKShare）',style:Theme.of(context).textTheme.bodySmall),
-      if(_bars.isNotEmpty) const Text('提示：行情可能延迟或缺失；图表仅供研究观察，不构成买卖建议。',style:TextStyle(fontSize:12)),
-      if(_bars.isNotEmpty) ..._bars.reversed.take(8).map((b)=>ListTile(dense:true,title:Text('${b['time']}'),subtitle:Text('开 ${b['open']}  高 ${b['high']}  低 ${b['low']}  收 ${b['close']}'),trailing:Text('量 ${b['volume']??'--'}'))),
+      Row(children:[_metric('主板股票',_data['stock_count']),_metric('涨停家数',_data['limit_up_count'])]),
+      Row(children:[_metric('板块已计算',q['computed_boards']),_metric('市场情绪',m['phase'])]),
+      const SizedBox(height:12),Text('数据日期：${val(q['quote_dates'] is List?(q['quote_dates'] as List).join('、'):_data['scanned_at'])}'),
+      if(_data['warning']!=null)Padding(padding:const EdgeInsets.symmetric(vertical:8),child:Text(val(_data['warning']),style:const TextStyle(color:Colors.white60,fontSize:12))),
+      if(_data.isEmpty)FilledButton(onPressed:_settings,child:const Text('配置后台连接')),
+      const SizedBox(height:12),Text('领涨板块',style:Theme.of(context).textTheme.titleLarge),
+      ...rows(_data['sectors']).take(5).map(_board),
+      const SizedBox(height:14),Text('龙头候选',style:Theme.of(context).textTheme.titleLarge),
+      ...rows(_data['stocks']).take(5).map((r)=>_stock(r,rows(_data['stocks']))),
+    ]);
+  }
+  Widget _board(Map<String,dynamic> r)=>Card(child:ListTile(dense:true,title:Text(val(r['name'])),
+    subtitle:Text('领涨 ${val(r['leading_stock'])} · 上涨宽度 ${pct(r['up_breadth_pct'])}'),
+    trailing:Text(pct(r['change_pct']),style:TextStyle(color:direction(r['change_pct']),fontSize:17,fontWeight:FontWeight.bold))));
+  Widget _boards(){
+    final all=rows(_data[_industry?'industry_sectors':'concept_sectors']).where((r)=>r['change_pct'] is num).toList()
+      ..sort((a,b)=>(b['change_pct'] as num).compareTo(a['change_pct'] as num));
+    final shown=all.isEmpty?rows(_data['sectors']).where((r)=>r['kind']==(_industry?'industry':'concept')).toList():all;
+    return Column(children:[
+      Padding(padding:const EdgeInsets.all(12),child:SegmentedButton<bool>(segments:const [
+        ButtonSegment(value:true,label:Text('行业')),ButtonSegment(value:false,label:Text('概念'))],
+        selected:{_industry},onSelectionChanged:(v)=>setState(()=>_industry=v.first))),
+      Expanded(child:shown.isEmpty?const Center(child:Text('暂无已计算板块')):ListView.builder(padding:const EdgeInsets.symmetric(horizontal:12),itemCount:shown.length,itemBuilder:(_,i)=>_board(shown[i])))
+    ]);
+  }
+  Widget _stock(Map<String,dynamic> r,List<Map<String,dynamic>> list)=>Card(child:ListTile(
+    title:Text(val(r['name']),style:const TextStyle(fontWeight:FontWeight.w600)),
+    subtitle:Text('${val(r['code'])}  ·  ${val(r['latest_price'])}  ·  ${val(r['leader_score'])}分'),
+    trailing:Row(mainAxisSize:MainAxisSize.min,children:[Text(pct(r['change_pct']),style:TextStyle(color:direction(r['change_pct']),fontSize:16,fontWeight:FontWeight.bold)),
+      IconButton(tooltip:'自选',onPressed:()=>_toggle(r),icon:Icon(_watch.contains(val(r['code']))?Icons.star:Icons.star_border,color:_watch.contains(val(r['code']))?Colors.amber:Colors.white54))]),
+    onTap:()=>Navigator.push(context,MaterialPageRoute(builder:(_)=>StockChartPage(baseUrl:_url.text.trim(),apiKey:_key.text.trim(),stocks:list,index:list.indexWhere((x)=>x['code']==r['code']).clamp(0,list.length-1).toInt())))));
+  Widget _stocks(bool watch){
+    final live=rows(_data['stocks']);
+    final list=watch?_watch.map((c)=>live.firstWhere((r)=>r['code']==c,orElse:()=>_watchRows[c]??<String,dynamic>{})).where((r)=>r.isNotEmpty).toList():live;
+    return list.isEmpty?Center(child:Text(watch?'暂无自选股，点击星标添加':'暂无候选股票，等待扫描')):ListView.builder(
+      padding:const EdgeInsets.all(12),itemCount:list.length+1,itemBuilder:(_,i)=>i==0?Padding(padding:const EdgeInsets.only(bottom:8),child:Text(watch?'自选 · 非候选池报价可能为旧记录':'规则评分仅供观察，并非买入信号。',style:const TextStyle(color:Colors.white60,fontSize:12))):_stock(list[i-1],list));
+  }
+  @override Widget build(BuildContext context)=>Scaffold(
+    appBar:AppBar(title:const Text('龙头战法',style:TextStyle(fontWeight:FontWeight.bold)),actions:[IconButton(tooltip:'刷新',onPressed:_busy?null:()=>_request(),icon:const Icon(Icons.refresh)),IconButton(tooltip:'扫描',onPressed:_busy?null:()=>_request(triggerScan:true),icon:const Icon(Icons.radar)),IconButton(tooltip:'设置',onPressed:_settings,icon:const Icon(Icons.settings_outlined))]),
+    body:Column(children:[
+      if(_busy)const LinearProgressIndicator(minHeight:2),
+      Padding(padding:const EdgeInsets.symmetric(horizontal:16,vertical:4),child:Row(children:[const Icon(Icons.circle,size:8,color:accent),const SizedBox(width:8),Expanded(child:Text(_status,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(fontSize:12,color:Colors.white70)))])),
+      Expanded(child:PageView(controller:_pages,onPageChanged:(i)=>setState(()=>_page=i),children:[_home(),_boards(),_stocks(false),_stocks(true)]))
     ]),
-  );
+    bottomNavigationBar:NavigationBar(selectedIndex:_page,onDestinationSelected:(i)=>_pages.jumpToPage(i),destinations:const [
+      NavigationDestination(icon:Icon(Icons.dashboard_outlined),label:'市场'),
+      NavigationDestination(icon:Icon(Icons.radar),label:'板块'),
+      NavigationDestination(icon:Icon(Icons.leaderboard_outlined),label:'龙头'),
+      NavigationDestination(icon:Icon(Icons.star_border),label:'自选')
+    ]));
 }
 
+class StockChartPage extends StatefulWidget{
+  final String baseUrl,apiKey;
+  final List<Map<String,dynamic>> stocks;
+  final int index;
+  const StockChartPage({super.key,required this.baseUrl,required this.apiKey,required this.stocks,required this.index});
+  @override State<StockChartPage> createState()=>_StockChartPageState();
+}
+class _StockChartPageState extends State<StockChartPage>{
+  late int _index;
+  String _period='1',_error='',_source='',_asOf='',_warning='';
+  bool _loading=true;
+  int _generation=0;
+  List<Map<String,dynamic>> _bars=[];
+  final Map<String,Map<String,dynamic>> _cache={};
+  Map<String,dynamic> get stock=>widget.stocks[_index];
+  String get code=>val(stock['code']);
+  @override void initState(){super.initState();_index=widget.index;_load();}
+  void _switch(int delta){
+    final n=_index+delta;if(n<0||n>=widget.stocks.length)return;
+    setState(()=>_index=n);_load();
+  }
+  void _show(Map<String,dynamic> data){
+    _bars=rows(data['items']);_source=val(data['source']);_asOf=val(data['as_of']??(_bars.isNotEmpty?_bars.last['time']:null));_warning=val(data['warning']);
+    if(data['stale']==true)_warning='旧缓存 · $_warning';
+  }
+  Future<void> _load() async {
+    final generation=++_generation;
+    final cacheKey='$code:$_period';
+    final cached=_cache[cacheKey];
+    setState((){_loading=true;_error='';_bars=[];_source='';_asOf='';_warning='';if(cached!=null){_show(cached);_warning='正在更新 · $_warning';}});
+    try{
+      final path=_period=='daily'?'/api/v1/stocks/$code/daily':'/api/v1/stocks/$code/intraday?period=$_period';
+      final res=await http.get(Uri.parse('${widget.baseUrl.replaceAll(RegExp(r'/+$'),'')}$path'),headers:{'X-API-Key':widget.apiKey}).timeout(const Duration(seconds:25));
+      if(res.statusCode!=200)throw Exception('HTTP ${res.statusCode}');
+      final data=jsonDecode(res.body) as Map<String,dynamic>;
+      if(rows(data['items']).isEmpty)throw Exception('empty');
+      if(!mounted||generation!=_generation)return;
+      if(_cache.length>=30)_cache.remove(_cache.keys.first);
+      _cache[cacheKey]=data;setState(()=>_show(data));
+    }catch(e){if(mounted&&generation==_generation)setState((){_error=friendly(e);if(_bars.isNotEmpty)_warning='保留上次成功数据 · $_warning';});}
+    finally{if(mounted&&generation==_generation)setState(()=>_loading=false);}
+  }
+  @override Widget build(BuildContext context)=>Scaffold(
+    appBar:AppBar(title:Text('${val(stock['name'])}  $code'),actions:[IconButton(onPressed:_index>0?()=>_switch(-1):null,icon:const Icon(Icons.chevron_left)),IconButton(onPressed:_index+1<widget.stocks.length?()=>_switch(1):null,icon:const Icon(Icons.chevron_right))]),
+    body:GestureDetector(onHorizontalDragEnd:(d){final v=d.primaryVelocity??0;if(v.abs()>150)_switch(v<0?1:-1);},child:ListView(padding:const EdgeInsets.all(14),children:[
+      Row(children:[Text(val(stock['latest_price']),style:TextStyle(fontSize:34,fontWeight:FontWeight.bold,color:direction(stock['change_pct']))),const SizedBox(width:16),Text(pct(stock['change_pct']),style:TextStyle(fontSize:22,color:direction(stock['change_pct']))),const Spacer(),Text('${_index+1}/${widget.stocks.length}',style:const TextStyle(color:Colors.white54))]),
+      const SizedBox(height:6),const Text('左右滑动切换股票',style:TextStyle(fontSize:12,color:Colors.white54)),
+      const SizedBox(height:12),
+      Wrap(spacing:6,runSpacing:4,children:['1','5','15','30','60','daily'].map((p)=>ChoiceChip(label:Text(p=='daily'?'日K':'${p}m'),selected:_period==p,onSelected:(_){if(_period!=p){setState(()=>_period=p);_load();}})).toList()),
+      if(_loading)const LinearProgressIndicator(minHeight:2),
+      if(_bars.isEmpty&&!_loading)Card(child:Padding(padding:const EdgeInsets.all(28),child:Column(children:[const Icon(Icons.cloud_off_outlined,size:38),const SizedBox(height:12),Text(_error.isEmpty?'暂无行情':_error,textAlign:TextAlign.center),const SizedBox(height:12),OutlinedButton.icon(onPressed:_load,icon:const Icon(Icons.refresh),label:const Text('重试'))]))),
+      if(_bars.isNotEmpty)...[
+        Text('$_source · $_asOf',style:const TextStyle(color:Colors.white70,fontSize:12)),
+        if(_error.isNotEmpty)Text(_error,style:const TextStyle(color:Colors.amber)),
+        Card(child:Padding(padding:const EdgeInsets.fromLTRB(8,12,8,4),child:Column(children:[
+          SizedBox(height:250,child:CustomPaint(painter:OhlcPainter(_bars,daily:_period!='1'),child:const SizedBox.expand())),
+          SizedBox(height:65,child:CustomPaint(painter:VolumePainter(_bars),child:const SizedBox.expand())),
+          Row(mainAxisAlignment:MainAxisAlignment.spaceBetween,children:[Text(val(_bars.first['time']),style:const TextStyle(fontSize:10,color:Colors.white54)),Text(val(_bars.last['time']),style:const TextStyle(fontSize:10,color:Colors.white54))])
+        ]))),
+        Text('成交量：手 · ${_bars.length} 根',style:const TextStyle(fontSize:12,color:Colors.white54)),
+        Text(_warning,style:const TextStyle(fontSize:12,color:Colors.white54)),
+        const SizedBox(height:10),
+        Card(child:ListTile(title:const Text('最近一根'),subtitle:Text('开 ${val(_bars.last['open'])}  高 ${val(_bars.last['high'])}  低 ${val(_bars.last['low'])}  收 ${val(_bars.last['close'])}'),trailing:Text(val(_bars.last['volume'])))),
+      ],
+      const SizedBox(height:12),const Text('规则评分仅用于研究观察，不构成买卖信号。',style:TextStyle(fontSize:12,color:Colors.white54))
+    ])));
+}
+
+class VolumePainter extends CustomPainter {
+  final List<Map<String,dynamic>> bars;
+  VolumePainter(this.bars);
+  @override void paint(Canvas canvas,Size size){
+    if(bars.isEmpty)return;double maxV=0;
+    for(final b in bars){final v=b['volume'];if(v is num&&v>maxV)maxV=v.toDouble();}
+    if(maxV<=0)return;
+    final step=size.width/bars.length;
+    for(var i=0;i<bars.length;i++){
+      final b=bars[i],v=b['volume'];if(v is! num||v<0)continue;
+      final h=v/maxV*size.height,up=(b['close'] as num?)??0;
+      final p=Paint()..color=up>=((b['open'] as num?)??0)?upColor:downColor;
+      canvas.drawRect(Rect.fromLTWH(i*step,size.height-h,step*.75,h),p);
+    }
+  }
+  @override bool shouldRepaint(covariant VolumePainter oldDelegate)=>oldDelegate.bars!=bars;
+}
 class OhlcPainter extends CustomPainter {
   final List<Map<String,dynamic>> bars;
   final bool daily;
@@ -182,3 +281,4 @@ class OhlcPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant OhlcPainter old)=>old.bars!=bars||old.daily!=daily;
 }
+
