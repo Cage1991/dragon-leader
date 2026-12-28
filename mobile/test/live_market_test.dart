@@ -30,6 +30,7 @@ void main(){
     expect(number(d['stock_count'])??0,greaterThan(1000));
     final quality=d['data_quality'] as Map;
     expect(number(quality['expected_stocks'])??0,greaterThan(1000));
+    expect(quality['universe_complete'],true);
     expect((number(quality['covered_stocks'])??0)/(number(quality['expected_stocks'])??1),greaterThanOrEqualTo(.9));
     expect(listRows(d['stocks']).every((r)=>isMain(r['code'].toString())),true);
   },skip:!live,timeout:const Timeout(Duration(minutes:7)));
@@ -40,6 +41,6 @@ void main(){
     final members=await m.constituents(industry.first['code'] as String);
     print('industry: '+industry.length.toString()+' concept: '+concept.length.toString()+' board members: '+members.length.toString()+' quality: '+m.listingQuality.toString());
     expect(industry,isNotEmpty);expect(concept,isNotEmpty);
-    expect(members,isNotEmpty);expect(members.every((r)=>isMain(r['code'].toString())),true);
+    expect(members,isNotEmpty);expect(m.listingQuality['b:'+industry.first['code'].toString()]?['complete'],true);expect(members.every((r)=>isMain(r['code'].toString())),true);
   },skip:!live,timeout:const Timeout(Duration(minutes:5)));
 }
