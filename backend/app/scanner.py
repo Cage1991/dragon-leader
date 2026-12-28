@@ -5,17 +5,49 @@ from .market import get_sector_snapshot,get_all_stock_snapshot,get_limit_up_pool
 from .strategy import score_stock,market_sentiment,build_limit_ladder
 from .db import save_scan
 
+from threading import Lock
+from time import monotonic
+
+_scan_lock = Lock()
+_retry_at = 0.0
+
 def run_scan():
+    global _retry_at
+    if not _scan_lock.acquire(blocking=False):
+        return {"status":"busy","warning":"扫描正在进行","sectors":[],"stocks":[]}
+    try:
+        remaining = _retry_at - monotonic()
+        if remaining > 0:
+            return {"status":"cooldown","retry_after":int(remaining)+1,
+                    "warning":"行情接口限流，暂停扫描","sectors":[],"stocks":[]}
+        result = _scan_once()
+        errors = [result.get("error",""), *result.get("data_quality",{}).get("partial_errors",[])]
+        if any(_limited(e) for e in errors):
+            _retry_at = monotonic() + 2700
+            result["retry_after"] = 2700
+        return result
+    finally:
+        _scan_lock.release()
+
+def _limited(error):
+    return any(token in str(error).lower() for token in ("ratelimit", "限流", "too many requests", "http 429"))
+
+def _scan_once():
     now=datetime.now(ZoneInfo("Asia/Shanghai")).isoformat(timespec="seconds")
     try: industry,concept=get_sector_snapshot(settings.market_data_mode)
     except Exception as e:
         msg=f"板块行情获取失败，未生成有效扫描结果：{type(e).__name__}: {e}"[:500]
+        if _limited(msg):
+            msg = "行情限流，自动和手动扫描暂停45分钟。" + msg
         save_scan(now,settings.market_data_mode,"error",msg,0,{"sectors":[],"stocks":[],"error":msg})
         return {"scanned_at":now,"status":"error","mode":settings.market_data_mode,"sector_count":0,"sectors":[],"industry_sectors":[],"concept_sectors":[],"stocks":[],"error":msg}
     partial=[]
     try: stocks=get_all_stock_snapshot()
     except Exception as e: stocks=[]; partial.append(f"全市场股票快照不可用：{type(e).__name__}: {e}")
-    try: limit_pool=get_limit_up_pool(); pool_ok=True
+    try:
+        if any(_limited(e) for e in partial):
+            raise RuntimeError("行情限流，暂停后续请求")
+        limit_pool=get_limit_up_pool(); pool_ok=True
     except Exception as e: limit_pool=[]; pool_ok=False; partial.append(f"涨停池数据不可用，连板梯队暂不可判断：{type(e).__name__}: {e}")
     by_code={x["code"]:x for x in limit_pool}
     enriched=[score_stock({**s,**by_code.get(s["code"],{})}) for s in stocks]
