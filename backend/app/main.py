@@ -7,7 +7,8 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from .config import settings
 from .db import init_db, list_scans
 from .scanner import run_scan
-from .market import get_board_constituents, get_intraday_bars, get_daily_bars
+from .market import get_board_constituents
+from .chart_market import intraday_chart, daily_chart
 
 scheduler = BackgroundScheduler(timezone="Asia/Shanghai")
 
@@ -31,11 +32,11 @@ async def lifespan(app: FastAPI):
     if scheduler.running:
         scheduler.shutdown(wait=False)
 
-app = FastAPI(title="Dragon Leader API", version="1.7.0", lifespan=lifespan)
+app = FastAPI(title="Dragon Leader API", version="1.7.1", lifespan=lifespan)
 
 @app.get("/health")
 def health():
-    return {"status":"ok","version":"1.7.0","scan_interval_seconds":settings.scan_interval_seconds,"market_data_mode":settings.market_data_mode}
+    return {"status":"ok","version":"1.7.1","scan_interval_seconds":settings.scan_interval_seconds,"market_data_mode":settings.market_data_mode}
 
 @app.get("/api/v1/dashboard")
 def dashboard(x_api_key: str = Header(default="")):
@@ -72,8 +73,8 @@ def intraday(code: str, period: str = Query(default="1"), x_api_key: str = Heade
     authorize(x_api_key)
     validate_code(code)
     try:
-        items=get_intraday_bars(code,period)
-        return {"code":code,"period":period,"count":len(items),"items":items,"source":"Eastmoney via AKShare","warning":"分钟线接口受数据源、交易时段和限流影响，不保证实时或完整。"}
+        result=intraday_chart(code,period)
+        return {"code":code,"period":period,"count":len(result["items"]),**result}
     except ValueError as exc:
         raise HTTPException(status_code=400,detail=str(exc)) from exc
     except Exception as exc:
@@ -91,8 +92,8 @@ def daily(code: str, start_date: str = Query(default=""), end_date: str = Query(
     if start>end:
         raise HTTPException(status_code=400,detail="开始日期不能晚于结束日期")
     try:
-        items=get_daily_bars(code,start,end,adjust)
-        return {"code":code,"period":"daily","start_date":start,"end_date":end,"adjust":adjust,"count":len(items),"items":items,"source":"Eastmoney via AKShare","warning":"日K数据可能延迟；复权参数需保持一致后再比较历史价格。"}
+        result=daily_chart(code,start,end,adjust)
+        return {"code":code,"period":"daily","start_date":start,"end_date":end,"adjust":adjust,"count":len(result["items"]),**result}
     except ValueError as exc:
         raise HTTPException(status_code=400,detail=str(exc)) from exc
     except Exception as exc:
