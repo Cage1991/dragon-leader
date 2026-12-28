@@ -128,7 +128,7 @@ class DirectMarket {
       for(final r in all.take(50)){
         List<DataRow> h=[];
         if(scored.length<8){try{h=listRows((await chart(r['code'] as String,'daily'))['items']);}catch(_){}}
-        scored.add(evaluate({...r,...(limitByCode[r['code']]??{}),'hot_board':hot[r['code']]},h,fresh:complete&&fresh,breadth:complete&&fresh?breadth:null,indexUp:indexUp,hot:hot.containsKey(r['code'])?true:null,profit:profitEffect,now:now));
+        scored.add(evaluate({...r,...(limitByCode[r['code']]??{}),'hot_board':hot[r['code']]},h,fresh:complete&&fresh,breadth:complete&&fresh?breadth:null,indexUp:indexUp,hot:hot.containsKey(r['code'])?true:null,profit:profitEffect,riskConfirmed:sp.getString('risk_confirmed_day')==today,now:now));
       }
       scored.sort((a,b)=>(b['leader_score'] as num).compareTo(a['leader_score'] as num));
       final result=<String,dynamic>{'stocks':scored,'stock_count':all.length,'limit_up_count':currentPool?.length,'limit_up_pool':currentPool??[],'industry_sectors':groups['industry'],'concept_sectors':groups['concept'],'sectors':sectors.take(30).toList(),
@@ -143,7 +143,7 @@ class DirectMarket {
     if(h.length<n)return null;final a=h.sublist(h.length-n).map((r)=>number(r['close'])).toList();
     if(a.any((x)=>x==null))return null;return a.fold<double>(0,(s,v)=>s+v!.toDouble())/n;
   }
-  static DataRow evaluate(DataRow r,List<DataRow> h,{required bool fresh,double? breadth,bool? indexUp,bool? hot,num? profit,required DateTime now}){
+  static DataRow evaluate(DataRow r,List<DataRow> h,{required bool fresh,double? breadth,bool? indexUp,bool? hot,num? profit,bool riskConfirmed=false,required DateTime now}){
     final a=h.isNotEmpty?h.last:null,b=h.length>=2?h[h.length-2]:null;
     final current=fresh&&a!=null&&a['time'].toString().startsWith(day(now));
     final o=number(a?['open']),c=number(a?['close']),v=number(a?['volume']),pv=number(b?['volume']),p=number(r['change_pct']);
@@ -160,10 +160,10 @@ class DirectMarket {
       '大盘':indexUp,
       '赚钱效应':profit==null?null:profit>0,
       '打板时间':fresh?now.weekday<=5&&((now.hour==9&&now.minute>=30)||(now.hour==10&&now.minute==0)):null,
-      '仓位管理':null};
+      '仓位管理':riskConfirmed?true:null};
     final passed=rules.values.where((v)=>v==true).length,failed=rules.values.where((v)=>v==false).length,strict=fresh&&passed==rules.length;
     return {...r,'leader_score':(passed*100/rules.length).round(),'strict':strict,'stage':strict?'严格精选':'潜力观察',
-      'projected_volume_ratio':projected!=null&&pv!=null&&pv>0?projected/pv:null,'yesterday_limit_premium':profit,'rules':rules.map((k,v)=>MapEntry(k,v==null?'待核验':v?'通过':'不通过')),'score_reasons':['$passed 项通过','$failed 项不通过',(rules.length-passed-failed).toString()+' 项待核验']};
+      'risk_confirmed_manually':riskConfirmed,'projected_volume_ratio':projected!=null&&pv!=null&&pv>0?projected/pv:null,'yesterday_limit_premium':profit,'rules':rules.map((k,v)=>MapEntry(k,v==null?'待核验':v?'通过':'不通过')),'score_reasons':['$passed 项通过','$failed 项不通过',(rules.length-passed-failed).toString()+' 项待核验']};
   }
   static DataRow? bar(dynamic t,dynamic o,dynamic c,dynamic h,dynamic l,dynamic v){
     final raw='$t',open=number(o),close=number(c),high=number(h),low=number(l),volume=number(v);
@@ -203,4 +203,39 @@ class DirectMarket {
       if(charts.length>=64)charts.remove(charts.keys.first);charts[k]=r;return r;
     }catch(e){if(charts.containsKey(k))return {...charts[k]!,'stale':true,'warning':'行情源不可用，展示上次成功数据'};rethrow;}
   }
+  /// Historical single-stock technical subset only; no board/sentiment look-ahead,
+  /// no real transactions. Signal on close; next session open to following close.
+  static DataRow technicalBacktest(List<DataRow> bars){
+    int count=0,wins=0;double sum=0;
+    final events=<DataRow>[];
+    for(int i=20;i+2<bars.length;i++){
+      final h=bars.sublist(0,i+1),c=number(h.last['close']),o=number(h.last['open']),prev=number(h[i-1]['close']),v=number(h.last['volume']),pv=number(h[i-1]['volume']);
+      final m5=ma(h,5),m10=ma(h,10),m20=ma(h,20);
+      if(c==null||o==null||prev==null||prev<=0||v==null||pv==null||pv<=0||m5==null||m10==null||m20==null)continue;
+      if(c<=o||c/prev<1.03||m5<=m10||m10<=m20||c<m5||v<=pv||v>pv*1.5)continue;
+      final entry=number(bars[i+1]['open']),exit=number(bars[i+2]['close']);
+      if(entry==null||entry<=0||exit==null)continue;
+      final ret=(exit/entry-1)*100;count++;if(ret>0)wins++;sum+=ret;
+      events.add({'observed':h.last['time'],'entry':bars[i+1]['time'],'exit':bars[i+2]['time'],'return_pct':ret});
+      i+=2;
+    }
+    return {'count':count,'wins':wins,'average_pct':count==0?null:sum/count,'events':events};
+  }
+  static DataRow indicators(List<DataRow> h){
+    final c=h.map((r)=>number(r['close'])?.toDouble()).whereType<double>().toList();
+    if(c.length<26)return {};
+    double ema12=c.first,ema26=c.first,dea=0,diff=0;
+    for(final x in c.skip(1)){ema12=ema12*11/13+x*2/13;ema26=ema26*25/27+x*2/27;diff=ema12-ema26;dea=dea*.8+diff*.2;}
+    double up=0,down=0;
+    for(var i=c.length-14;i<c.length;i++){final d=c[i]-c[i-1];if(d>0){up+=d;}else{down-=d;}}
+    final rsi=up+down==0?50.0:100*up/(up+down);
+    double k=50,d=50;
+    for(int i=8;i<h.length;i++){
+      final span=h.sublist(i-8,i+1),hi=span.map((x)=>number(x['high'])??0).reduce(math.max),lo=span.map((x)=>number(x['low'])??0).reduce(math.min);
+      final close=number(h[i]['close']);if(hi<=lo||close==null)continue;
+      final rsv=(close-lo)/(hi-lo)*100;k=k*2/3+rsv/3;d=d*2/3+k/3;
+    }
+    return {'MACD':2*(diff-dea),'RSI14':rsi,'K':k,'D':d,'J':3*k-2*d};
+  }
+
 }
