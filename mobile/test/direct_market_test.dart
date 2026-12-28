@@ -1,0 +1,29 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:dragon_leader/direct_market.dart';
+void main(){
+  test('mainboard excludes ChiNext, STAR and ST',(){
+    expect(isMain('600000','浦发银行'),isTrue);
+    expect(isMain('000001','平安银行'),isTrue);
+    expect(isMain('300001'),isFalse);
+    expect(isMain('688001'),isFalse);
+    expect(isMain('000001','*ST'),isFalse);
+  });
+  test('quote and bars reject invalid or inconsistent prices and retain actual dates',(){
+    final q=DirectMarket.quote({'f12':'600000','f14':'浦发银行','f2':11,'f18':10,'f3':10,'f124':1760000000});
+    expect(q?['code'],'600000');expect(q?['change_pct'],10);
+    expect(DirectMarket.quote({'f12':'600000','f14':'X','f2':11,'f18':10,'f3':1}),isNull);
+    final x=DirectMarket.bar('2026-01-05',10,11,11,9,100);
+    expect(x?['volume'],100);expect(DirectMarket.bar('2026-01-05',10,11,9,8,20),isNull);
+  });
+  test('unknown nine-factor criteria never pass and strict does not invent results',(){
+    final s=DirectMarket.evaluate({'code':'600000','change_pct':9},[],fresh:false,now:DateTime.utc(2026,1,5,9,45));
+    expect(s['strict'],false);expect(s['leader_score'],0);
+    expect((s['rules'] as Map)['赚钱效应'],'待核验');
+  });
+  test('daily and minute indicators preserve volume and order',(){
+    final b=DirectMarket.bar('202601051000',10,10,11,9,20)!;
+    final a=DirectMarket.bar('202601050959',10,10,11,9,10)!;
+    expect(DirectMarket.result([b,a],'test','1')['items'],[a,b]);
+    expect(DirectMarket.ma([a,b],2),10);
+  });
+}
